@@ -13,9 +13,21 @@ INFRA_ARGS       := --resource-group $(INFRA_RG) --name $(INFRA_DEPLOYMENT) \
                     --template-file $(INFRA_DIR)/main.bicep \
                     --parameters $(INFRA_DIR)/main.bicepparam
 
-.PHONY: infra-lint infra-whatif infra-deploy
+INFRA_SOURCES    := $(shell find $(INFRA_DIR) -name '*.bicep' -o -name '*.bicepparam')
 
-infra-lint:
+.PHONY: infra-format infra-format-check infra-lint infra-whatif infra-deploy
+
+infra-format:
+	@for f in $(INFRA_SOURCES); do az bicep format --file $$f || exit 1; done
+
+# Formats a scratch copy and diffs it against the tree; fails on any drift.
+infra-format-check:
+	@tmp=$$(mktemp -d) && trap 'rm -rf "$$tmp"' EXIT && \
+	cp -R $(INFRA_DIR)/. "$$tmp" && \
+	for f in $(INFRA_SOURCES); do az bicep format --file "$$tmp/$${f#$(INFRA_DIR)/}" || exit 1; done && \
+	diff -ru $(INFRA_DIR) "$$tmp" || { echo "Bicep files are not formatted; run 'make infra-format'."; exit 1; }
+
+infra-lint: infra-format-check
 	az bicep build --file $(INFRA_DIR)/main.bicep --stdout > /dev/null
 	az bicep lint --file $(INFRA_DIR)/main.bicep
 

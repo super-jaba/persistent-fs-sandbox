@@ -1,0 +1,34 @@
+name: infra / azure lint
+
+on:
+  pull_request:
+    paths:
+      - "infra/azure/**"
+      - "Makefile"
+      - ".github/workflows/infra-azure-lint.yml"
+  push:
+    branches: [main]
+    paths:
+      - "infra/azure/**"
+      - "Makefile"
+      - ".github/workflows/infra-azure-lint.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Bicep CLI
+        run: az bicep install
+
+      - name: Lint Bicep
+        run: make infra-lint
