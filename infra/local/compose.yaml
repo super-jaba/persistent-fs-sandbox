@@ -1,0 +1,27 @@
+# Local development infrastructure. Start with `make infra-local-up` from the repo root.
+# Credentials here are for local development only and are not secrets; they match
+# backend/apps/api/.env.example and backend/packages/core/.env.example.
+name: structuredai-local
+
+services:
+  postgres:
+    image: postgres:18-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: app
+      POSTGRES_PASSWORD: app
+      POSTGRES_DB: app
+    ports:
+      # Loopback only; set POSTGRES_PORT if 5432 is taken (and update the .env URLs).
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      # Postgres 18 images keep data under /var/lib/postgresql/<major>/.
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U app -d app"]
+      interval: 2s
+      timeout: 5s
+      retries: 15
+
+volumes:
+  pgdata:

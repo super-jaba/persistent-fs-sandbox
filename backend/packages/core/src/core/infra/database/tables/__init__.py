@@ -2,5 +2,6 @@
 
 from .base import Base
 from .mixins import IdMixin, TimestampedMixin
+from .users import User
 
-__all__ = ["Base", "IdMixin", "TimestampedMixin"]
+__all__ = ["Base", "IdMixin", "TimestampedMixin", "User"]

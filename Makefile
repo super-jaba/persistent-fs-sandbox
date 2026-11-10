@@ -23,10 +23,17 @@ lint:
 # Settings come from backend/apps/api/.env; env vars on the command line win.
 API_DIR := $(BACKEND_DIR)/apps/api
 
-.PHONY: api-env api-run api-dev
+CORE_DIR := $(BACKEND_DIR)/packages/core
+
+.PHONY: env api-env core-env api-run api-dev
+
+env: api-env core-env  # create every backend .env from its example
 
 api-env:  # create apps/api/.env from the example, keeping an existing one
 	@test -f $(API_DIR)/.env && echo "$(API_DIR)/.env already exists" || cp $(API_DIR)/.env.example $(API_DIR)/.env
+
+core-env:  # create packages/core/.env (used by Alembic), keeping an existing one
+	@test -f $(CORE_DIR)/.env && echo "$(CORE_DIR)/.env already exists" || cp $(CORE_DIR)/.env.example $(CORE_DIR)/.env
 
 api-run:
 	uv run --directory $(BACKEND_DIR) api
@@ -38,17 +45,38 @@ api-dev:  # debug mode: docs enabled, auto-reload
 # One migration per branch; regenerate rather than hand-edit.
 ALEMBIC := uv run --directory $(BACKEND_DIR) alembic
 
-.PHONY: migration-new migration-down migration-head
+.PHONY: migration-new migration-up migration-down migration-head
 
 migration-new:  # make migration-new message="add documents table"
 	@test -n "$(strip $(message))" || { echo 'Usage: make migration-new message="<description>"'; exit 1; }
 	$(ALEMBIC) revision --autogenerate -m "$(message)"
+
+migration-up:
+	$(ALEMBIC) upgrade head
 
 migration-down:
 	$(ALEMBIC) downgrade -1
 
 migration-head:
 	$(ALEMBIC) heads --verbose
+
+# --- Local infra (see infra/local/README.md) --------------------------------
+# Local-only services (Postgres); credentials match the backend .env.example files.
+LOCAL_COMPOSE := docker compose -f infra/local/compose.yaml
+
+.PHONY: infra-local-up infra-local-down infra-local-reset infra-local-logs
+
+infra-local-up:  # start and wait until healthy
+	$(LOCAL_COMPOSE) up -d --wait
+
+infra-local-down:  # stop, keeping data
+	$(LOCAL_COMPOSE) down
+
+infra-local-reset:  # stop and DELETE the local data volumes
+	$(LOCAL_COMPOSE) down -v
+
+infra-local-logs:
+	$(LOCAL_COMPOSE) logs -f
 
 # --- Azure infra (see infra/azure/README.md) --------------------------------
 # main.bicep is deployed to the shared group; layers target their own groups.

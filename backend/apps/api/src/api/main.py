@@ -1,8 +1,13 @@
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
 import uvicorn
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from .routers import misc
+from core.infra.database import DatabaseSessionManager
+
+from .routers import auth, misc, users
 from .settings import Settings, get_settings
 
 
@@ -14,15 +19,36 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             ``get_settings()``.
 
     Returns:
-        The configured app with CORS set up and every router included. The OpenAPI
-        schema and docs are served only when ``settings.debug`` is true.
+        The configured app with CORS set up and every router included. A database
+        session manager for ``settings.database_url`` lives on ``app.state.db`` while
+        the app runs. The OpenAPI schema and docs are served only when
+        ``settings.debug`` is true.
     """
     settings = settings or get_settings()
     debug = settings.debug
 
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        async with DatabaseSessionManager.from_url(
+            settings.database_url, pool_pre_ping=True
+        ) as db:
+            app.state.db = db
+            yield
+
     app = FastAPI(
         title="API",
+        description=(
+            "Endpoints that require authentication take an access token from "
+            "**Sign up** or **Sign in**, sent as `Authorization: Bearer "
+            "<access_token>`. Errors have a JSON body with a `detail` field."
+        ),
+        openapi_tags=[
+            {"name": "misc", "description": "Service status."},
+            {"name": "auth", "description": "Create accounts and get access tokens."},
+            {"name": "users", "description": "User accounts."},
+        ],
         debug=debug,
+        lifespan=lifespan,
         docs_url="/docs" if debug else None,
         redoc_url="/redoc" if debug else None,
         openapi_url="/openapi.json" if debug else None,
@@ -35,6 +61,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         allow_headers=["*"],
     )
     app.include_router(misc.router)
+    app.include_router(auth.router)
+    app.include_router(users.router)
     return app
 
 
