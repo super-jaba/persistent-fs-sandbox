@@ -4,13 +4,15 @@ version = "0.1.0"
 requires-python = ">=3.14"
 dependencies = [
     "alembic>=1.16",
+    "api",
     "core",
 ]
 
 [tool.uv.workspace]
-members = ["packages/*"]
+members = ["packages/*", "apps/*"]
 
 [tool.uv.sources]
+api = { workspace = true }
 core = { workspace = true }
 
 [tool.pyright]

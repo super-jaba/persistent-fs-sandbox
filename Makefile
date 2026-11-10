@@ -1,7 +1,10 @@
-.PHONY: backend-run format lint
+.PHONY: backend-run api-run format lint
 
 backend-run:
 	uv run --directory backend main
+
+api-run:
+	uv run --directory backend api
 
 # --- Backend formatting / linting -------------------------------------------
 # Scope to one workspace member with `package=<name>` (packages/* or apps/*);
