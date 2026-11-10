@@ -19,6 +19,21 @@ lint:
 	uv run --directory $(BACKEND_DIR) ruff check $(FMT_PATH)
 	uv run --directory $(BACKEND_DIR) ruff format --check $(FMT_PATH)
 
+# --- API (backend/apps/api) ------------------------------------------------
+# Settings come from backend/apps/api/.env; env vars on the command line win.
+API_DIR := $(BACKEND_DIR)/apps/api
+
+.PHONY: api-env api-run api-dev
+
+api-env:  # create apps/api/.env from the example, keeping an existing one
+	@test -f $(API_DIR)/.env && echo "$(API_DIR)/.env already exists" || cp $(API_DIR)/.env.example $(API_DIR)/.env
+
+api-run:
+	uv run --directory $(BACKEND_DIR) api
+
+api-dev:  # debug mode: docs enabled, auto-reload
+	API_DEBUG=true uv run --directory $(BACKEND_DIR) api
+
 # --- Database migrations (see backend/.claude/skills/alembic-migrations) -----
 # One migration per branch; regenerate rather than hand-edit.
 ALEMBIC := uv run --directory $(BACKEND_DIR) alembic
