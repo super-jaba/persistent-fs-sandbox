@@ -1,0 +1,74 @@
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
+
+from azure.containerapps.sandbox import endpoint_for_region
+from azure.containerapps.sandbox.aio import SandboxGroupClient
+from azure.identity.aio import DefaultAzureCredential
+from azure.storage.blob.aio import BlobServiceClient
+
+from core.infra.sandboxes import AzureSandboxes, SandboxSpec
+from core.infra.storage import WorkspaceBlobStore
+
+from .config import AzureConfig
+
+
+@dataclass(frozen=True)
+class AzureInfra:
+    """The Azure wrappers of one process, sharing one credential.
+
+    Attributes:
+        blobs: Workspace containers, listings and signed links.
+        sandboxes: Sandboxes and the volumes they mount.
+    """
+
+    blobs: WorkspaceBlobStore
+    sandboxes: AzureSandboxes
+
+
+@asynccontextmanager
+async def open_azure_infra(config: AzureConfig) -> AsyncIterator[AzureInfra]:
+    """Open the Azure clients and close them when the block exits.
+
+    Uses one ``DefaultAzureCredential`` for both clients. Locally it resolves to
+    ``az login``; in Azure, set ``AZURE_CLIENT_ID`` to pick the managed identity.
+    Open it once per process (API lifespan, worker startup).
+
+    Args:
+        config: Account, sandbox group and identity to use.
+
+    Returns:
+        The ``async with`` block receives an ``AzureInfra`` whose clients stay open
+        until the block exits.
+
+    Example::
+
+        @asynccontextmanager
+        async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+            async with open_azure_infra(settings.azure) as infra:
+                app.state.azure = infra
+                yield
+    """
+    async with (
+        DefaultAzureCredential() as credential,
+        BlobServiceClient(
+            f"https://{config.storage_account}.blob.core.windows.net", credential
+        ) as blobs,
+        SandboxGroupClient(
+            endpoint_for_region(config.sandbox_region),
+            credential,
+            subscription_id=config.subscription_id,
+            resource_group=config.sandbox_resource_group,
+            sandbox_group=config.sandbox_group,
+        ) as sandbox_group,
+    ):
+        yield AzureInfra(
+            blobs=WorkspaceBlobStore(
+                blobs, storage_account_id=config.storage_account_id
+            ),
+            sandboxes=AzureSandboxes(
+                sandbox_group,
+                spec=SandboxSpec(disk=config.sandbox_disk),
+                volume_identity_id=config.sandbox_volume_identity_id,
+            ),
+        )
