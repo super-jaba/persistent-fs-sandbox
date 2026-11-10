@@ -12,6 +12,12 @@ func names(slot string) object => {
     // Pre-created by Structured; we cannot create or delete groups.
     shared: 'slot-${slot}-rg1' // deployment entry point (main.bicep is deployed here)
     compute: 'slot-${slot}-rg3' // agent execution: sandbox group
+    data: 'slot-${slot}-rg4' // workspace storage
   }
   sandboxGroup: 'sbg-${project}-${slot}'
+  // User-assigned identity the sandbox group uses to mount BYO blob volumes.
+  sandboxIdentity: 'id-${project}-sandbox-${slot}'
+  // Storage names: 3-24 lowercase alphanumerics, globally unique.
+  // 'st' + 'agents' + 'ws' + slot + 6 = 17 characters.
+  workspaceStorage: 'st${project}ws${slot}${take(uniqueString(subscription().id, slot), 6)}'
 }

@@ -11,11 +11,20 @@ Bicep for the agent platform on the Structured take-home subscription.
 
 | Layer | Resource group | Resources | Region |
 |---|---|---|---|
-| compute | `slot-h-rg3` | ACA sandbox group `sbg-agents-h` | eastus2 |
+| shared | `slot-h-rg1` | User-assigned identity `id-agents-sandbox-h` (sandbox volume mounts) | eastus |
+| data | `slot-h-rg4` | Storage account `stagentswsh<suffix>` for workspace files: soft delete and versioning, CORS for signed links, Storage Blob Data Contributor for the sandbox identity and `developerPrincipalIds` | eastus2 |
+| compute | `slot-h-rg3` | ACA sandbox group `sbg-agents-h`, with the sandbox identity attached | eastus2 |
 
-`rg1` hosts the deployment record (`main.bicep` is deployed there) and will
-hold shared resources later. `rg2`, `rg4` are reserved for app and data
-layers. `rg5` is scratch and is never touched by `main.bicep`.
+`rg1` also hosts the deployment record (`main.bicep` is deployed there).
+`rg2` is reserved for the app layer. `rg5` is scratch and is never touched by
+`main.bicep`.
+
+The app creates one blob container per workspace at runtime and mounts it into
+sandboxes as an `AzureBlobByo` volume; containers are not in Bicep.
+
+> **Never delete a blob container while a sandbox volume points at it.** The
+> mount keeps serving reads from cache and reports writes as successful, so data
+> is lost silently. Delete the sandboxes, then the volume, then the container.
 
 ## Conventions
 
@@ -32,12 +41,14 @@ From the repo root, after `az login`:
 make infra-lint     # compile + lint, no Azure calls
 make infra-whatif   # show what would change
 make infra-deploy   # what-if, confirm, deploy
+make infra-outputs  # print the API_AZURE__* lines for backend/apps/api/.env
 ```
 
 Check the sandbox group after deploying:
 
 ```bash
 aca sandboxgroup get --name sbg-agents-h --resource-group slot-h-rg3
+aca sandboxgroup identity show --group sbg-agents-h
 ```
 
 ## Sandbox sizing
@@ -52,6 +63,8 @@ The assignment budgets 6 GB per active session, with no container above 8 GB.
 - Not in Bicep yet: egress policy, custom disk images, volumes. The Bicep
   docs give no schema for them; configure via the `aca` CLI or SDK once the
   design settles where the Claude Agent SDK runs (inside the sandbox or not).
-- Group identity and VNet connection: add with ACR / private networking.
-  The VNet subnet cannot be changed once set.
+- VNet connection: add with ACR / private networking. The VNet subnet cannot
+  be changed once set.
+- Turn off shared-key access on the workspace storage account once identity
+  access is confirmed for the API and sandboxes.
 - Add the API's managed identity to `sandboxDataOwnerPrincipalIds` once it exists.
