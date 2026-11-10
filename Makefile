@@ -1,7 +1,39 @@
-.PHONY: backend-run
+.PHONY: backend-run format lint
 
 backend-run:
 	uv run --directory backend main
+
+# --- Backend formatting / linting -------------------------------------------
+# Scope to one workspace member with `package=<name>` (packages/* or apps/*);
+# omit it to cover the whole backend. Paths are relative to backend/.
+BACKEND_DIR := backend
+FMT_PATH    := $(if $(package),$(patsubst $(BACKEND_DIR)/%,%,$(firstword $(wildcard $(BACKEND_DIR)/packages/$(package) $(BACKEND_DIR)/apps/$(package)))),.)
+
+format:
+	@test -n "$(FMT_PATH)" || { echo "Unknown package '$(package)'"; exit 1; }
+	uv run --directory $(BACKEND_DIR) ruff check --select I --fix $(FMT_PATH)
+	uv run --directory $(BACKEND_DIR) ruff format $(FMT_PATH)
+
+lint:
+	@test -n "$(FMT_PATH)" || { echo "Unknown package '$(package)'"; exit 1; }
+	uv run --directory $(BACKEND_DIR) ruff check $(FMT_PATH)
+	uv run --directory $(BACKEND_DIR) ruff format --check $(FMT_PATH)
+
+# --- Database migrations (see backend/.claude/skills/alembic-migrations) -----
+# One migration per branch; regenerate rather than hand-edit.
+ALEMBIC := uv run --directory $(BACKEND_DIR) alembic
+
+.PHONY: migration-new migration-down migration-head
+
+migration-new:  # make migration-new message="add documents table"
+	@test -n "$(strip $(message))" || { echo 'Usage: make migration-new message="<description>"'; exit 1; }
+	$(ALEMBIC) revision --autogenerate -m "$(message)"
+
+migration-down:
+	$(ALEMBIC) downgrade -1
+
+migration-head:
+	$(ALEMBIC) heads --verbose
 
 # --- Azure infra (see infra/azure/README.md) --------------------------------
 # main.bicep is deployed to the shared group; layers target their own groups.
