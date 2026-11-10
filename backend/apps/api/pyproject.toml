@@ -11,6 +11,8 @@ dependencies = [
     "core",
     "fastapi>=0.162.2",
     "pydantic-settings>=2.16.2",
+    "pyjwt>=2.15.1",
+    "python-multipart>=0.0.33",
     "uvicorn[standard]>=0.54.0",
 ]
 
