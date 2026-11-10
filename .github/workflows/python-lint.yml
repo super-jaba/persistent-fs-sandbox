@@ -1,0 +1,64 @@
+name: python / lint
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  detect:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.changed.outputs.matrix }}
+      any: ${{ steps.changed.outputs.any }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Find changed uv workspace members
+        id: changed
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || 'origin/main' }}
+          HEAD: ${{ github.event.pull_request.head.sha || 'HEAD' }}
+        run: |
+          matrix=$(python3 .github/scripts/changed_uv_workspaces.py "$BASE" "$HEAD")
+          echo "$matrix" | python3 -m json.tool
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+          if [ "$matrix" = '{"include": []}' ]; then any=false; else any=true; fi
+          echo "any=$any" >> "$GITHUB_OUTPUT"
+
+  lint:
+    needs: detect
+    if: needs.detect.outputs.any == 'true'
+    name: lint (${{ matrix.workspace }} / ${{ matrix.package }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.detect.outputs.matrix) }}
+    defaults:
+      run:
+        working-directory: ${{ matrix.workspace }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          cache-dependency-glob: ${{ matrix.workspace }}/uv.lock
+
+      - name: Sync environment
+        run: uv sync --locked
+
+      # Same checks as `make lint`, parameterised by workspace root.
+      - name: Ruff lint
+        run: uv run --locked ruff check --output-format=github ${{ matrix.path }}
+
+      - name: Ruff format
+        run: uv run --locked ruff format --check ${{ matrix.path }}
