@@ -37,6 +37,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app = FastAPI(
         title="API",
+        description=(
+            "Endpoints that require authentication take an access token from "
+            "**Sign up** or **Sign in**, sent as `Authorization: Bearer "
+            "<access_token>`. Errors have a JSON body with a `detail` field."
+        ),
+        openapi_tags=[
+            {"name": "misc", "description": "Service status."},
+            {"name": "auth", "description": "Create accounts and get access tokens."},
+            {"name": "users", "description": "User accounts."},
+        ],
         debug=debug,
         lifespan=lifespan,
         docs_url="/docs" if debug else None,
