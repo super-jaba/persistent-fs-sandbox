@@ -1,4 +1,4 @@
-.PHONY: backend-run format lint
+.PHONY: backend-run format lint test
 
 backend-run:
 	uv run --directory backend main
@@ -18,6 +18,10 @@ lint:
 	@test -n "$(FMT_PATH)" || { echo "Unknown package '$(package)'"; exit 1; }
 	uv run --directory $(BACKEND_DIR) ruff check $(FMT_PATH)
 	uv run --directory $(BACKEND_DIR) ruff format --check $(FMT_PATH)
+
+test:
+	@test -n "$(FMT_PATH)" || { echo "Unknown package '$(package)'"; exit 1; }
+	uv run --directory $(BACKEND_DIR) pytest $(FMT_PATH)
 
 # --- API (backend/apps/api) ------------------------------------------------
 # Settings come from backend/apps/api/.env; env vars on the command line win.
