@@ -2,7 +2,7 @@
 
 import uuid
 from enum import StrEnum
-from typing import Self
+from typing import Any, Self
 
 from pydantic import (
     Field,
@@ -62,7 +62,10 @@ class TurnSpec(ProtocolModel):
 
 
 class TurnOutcome(StrEnum):
-    """How a turn ended, as the runner reports it."""
+    """How a turn ended, as the runner reports it.
+
+    The values are core's finished ``TurnStatus`` values.
+    """
 
     COMPLETED = "completed"
     FAILED = "failed"
@@ -70,6 +73,9 @@ class TurnOutcome(StrEnum):
 
 class StopReason(StrEnum):
     """Why the runner ended a turn as ``failed``.
+
+    The values are core's ``TurnStopReason`` values the runner can report; ``lost``
+    is left out, since only the API decides a runner is lost.
 
     ``history_unavailable``: ``load()`` failed, so the agent never started.
     ``log_unavailable``: a save point couldn't be saved, so the agent was stopped.
@@ -86,18 +92,28 @@ class StopReason(StrEnum):
 class TurnResult(ProtocolModel):
     """Body of ``POST /internal/turns/{turn_id}/complete``.
 
+    The fields match the arguments of core's ``complete_turn``.
+
     Attributes:
-        outcome: Whether the turn completed or failed.
+        status: Whether the turn completed or failed.
         session_id: Claude session id, if the runner got that far.
-        reason: Why the turn failed; set exactly when ``outcome`` is ``failed``.
+        stop_reason: Why the turn failed; set exactly when ``status`` is
+            ``failed``.
+        result_subtype: Subtype of the SDK's result message, e.g. ``"success"``;
+            None if the agent never produced one.
+        usage: Token usage from the SDK's result message, as reported.
     """
 
-    outcome: TurnOutcome
+    status: TurnOutcome
     session_id: uuid.UUID | None = None
-    reason: StopReason | None = None
+    stop_reason: StopReason | None = None
+    result_subtype: str | None = None
+    usage: dict[str, Any] | None = None
 
     @model_validator(mode="after")
-    def _reason_matches_outcome(self) -> Self:
-        if (self.outcome is TurnOutcome.FAILED) != (self.reason is not None):
-            raise ValueError("reason is required for failed turns and only for them")
+    def _stop_reason_matches_status(self) -> Self:
+        if (self.status is TurnOutcome.FAILED) != (self.stop_reason is not None):
+            raise ValueError(
+                "stop_reason is required for failed turns and only for them"
+            )
         return self

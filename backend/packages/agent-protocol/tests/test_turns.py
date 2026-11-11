@@ -54,15 +54,20 @@ def test_turn_spec_rejects_empty_prompt():
         TurnSpec.model_validate(_spec_data(prompt=""))
 
 
-def test_turn_result_accepts_matching_reason():
-    TurnResult(outcome=TurnOutcome.COMPLETED, session_id=uuid.uuid4())
-    TurnResult(outcome=TurnOutcome.FAILED, reason=StopReason.LOG_UNAVAILABLE)
+def test_turn_result_accepts_matching_stop_reason():
+    TurnResult(
+        status=TurnOutcome.COMPLETED,
+        session_id=uuid.uuid4(),
+        result_subtype="success",
+        usage={"input_tokens": 1200, "output_tokens": 340},
+    )
+    TurnResult(status=TurnOutcome.FAILED, stop_reason=StopReason.LOG_UNAVAILABLE)
 
 
 @pytest.mark.parametrize(
-    ("outcome", "reason"),
+    ("status", "stop_reason"),
     [(TurnOutcome.FAILED, None), (TurnOutcome.COMPLETED, StopReason.ERROR)],
 )
-def test_turn_result_rejects_mismatched_reason(outcome, reason):
+def test_turn_result_rejects_mismatched_stop_reason(status, stop_reason):
     with pytest.raises(ValidationError):
-        TurnResult(outcome=outcome, reason=reason)
+        TurnResult(status=status, stop_reason=stop_reason)
