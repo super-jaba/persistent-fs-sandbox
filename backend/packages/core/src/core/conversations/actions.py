@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.infra.azure import AzureInfra
 from core.infra.database.tables import (
+    ACTIVE_TURN_STATUSES,
     FINISHED_TURN_STATUSES,
     Conversation,
     EntryKind,
@@ -242,6 +243,59 @@ async def get_turn(
     )
     if turn is None:
         raise TurnNotFoundError(f"Turn {turn_id} not found.")
+    return turn
+
+
+async def get_active_turn(
+    session: AsyncSession, *, conversation_id: uuid.UUID
+) -> Turn | None:
+    """Fetch the conversation's ``starting`` or ``running`` turn, if it has one.
+
+    The turn lock guarantees there is at most one. Ownership isn't checked: get
+    the conversation with ``get_conversation`` first.
+
+    Args:
+        session: Session to read with.
+        conversation_id: Id of the conversation.
+
+    Returns:
+        The active turn, or None when the conversation is idle.
+    """
+    return await session.scalar(
+        select(Turn).where(
+            Turn.conversation_id == conversation_id,
+            Turn.status.in_(ACTIVE_TURN_STATUSES),
+        )
+    )
+
+
+async def check_turn_token(
+    session: AsyncSession, *, turn_id: uuid.UUID, token: str
+) -> Turn:
+    """Check that a runner's token belongs to a running turn, without writing.
+
+    For calls that must stay cheap, such as live events: one read by primary key,
+    no locks. A turn can finish right after this returns, so don't use it to
+    guard writes; ``ingest_entries`` and ``complete_turn`` lock instead.
+
+    Args:
+        session: Session to read with.
+        turn_id: Id of the turn the runner works on.
+        token: The runner's turn token.
+
+    Returns:
+        The turn.
+
+    Raises:
+        InvalidTurnTokenError: If the turn doesn't exist or the token isn't its.
+        TurnNotActiveError: If the turn isn't ``running``.
+    """
+    turn = await session.get(Turn, turn_id)
+    # Token first, so a caller without it learns nothing about the turn.
+    if turn is None or not token_matches(token, turn.token_hash):
+        raise InvalidTurnTokenError(f"Not allowed to write to turn {turn_id}.")
+    if turn.status != TurnStatus.RUNNING:
+        raise TurnNotActiveError(f"Turn {turn_id} is not running.")
     return turn
 
 

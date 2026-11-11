@@ -6,10 +6,11 @@ from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.infra.azure import AzureInfra
-from core.infra.database.tables import Workspace, WorkspaceStatus
+from core.infra.database.tables import Conversation, Workspace, WorkspaceStatus
 from core.infra.storage import BlobEntry, SignedUrl, WorkspaceBlobStore
 
 from .errors import WorkspaceFileNotFoundError, WorkspaceNotFoundError
+from .models import WorkspaceSummary
 from .paths import normalize_dir_path, normalize_file_path
 
 logger = logging.getLogger(__name__)
@@ -166,6 +167,39 @@ async def get_workspace(
     if workspace is None:
         raise WorkspaceNotFoundError(f"Workspace {workspace_id} not found.")
     return workspace
+
+
+async def list_workspaces(
+    session: AsyncSession, *, user_id: uuid.UUID
+) -> list[WorkspaceSummary]:
+    """List a user's active workspaces, newest first.
+
+    Each comes with its conversation, so the chat can be opened from the list.
+
+    Args:
+        session: Session to read with.
+        user_id: Id of the user who owns them.
+
+    Returns:
+        The workspaces.
+    """
+    logger.debug("Listing workspaces of user %s", user_id)
+    rows = await session.execute(
+        select(Workspace.id, Conversation.id, Workspace.created_at)
+        .join(Conversation, Conversation.workspace_id == Workspace.id)
+        .where(
+            Workspace.owner_id == user_id,
+            Workspace.status == WorkspaceStatus.ACTIVE,
+        )
+        # Ids are UUIDv7, so they break ties in creation order.
+        .order_by(Workspace.created_at.desc(), Workspace.id.desc())
+    )
+    return [
+        WorkspaceSummary(
+            id=workspace_id, conversation_id=conversation_id, created_at=created_at
+        )
+        for workspace_id, conversation_id, created_at in rows
+    ]
 
 
 async def list_files(
