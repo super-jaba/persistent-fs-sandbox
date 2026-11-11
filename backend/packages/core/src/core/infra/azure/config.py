@@ -13,6 +13,8 @@ class AzureConfig(BaseModel):
             deployment output).
         STORAGE_ACCOUNT_ID: ARM resource ID of that account
             (``workspaceStorageId`` output).
+        TRANSCRIPTS_CONTAINER: Container in the same account for transcript
+            entries too large to keep in Postgres.
         SANDBOX_RESOURCE_GROUP: Resource group of the sandbox group, e.g.
             ``slot-h-rg3``.
         SANDBOX_GROUP: Sandbox group name, e.g. ``sbg-agents-h``.
@@ -26,6 +28,7 @@ class AzureConfig(BaseModel):
     SUBSCRIPTION_ID: str
     STORAGE_ACCOUNT: str
     STORAGE_ACCOUNT_ID: str
+    TRANSCRIPTS_CONTAINER: str = "transcripts"
     SANDBOX_RESOURCE_GROUP: str
     SANDBOX_GROUP: str
     SANDBOX_REGION: str = "eastus2"

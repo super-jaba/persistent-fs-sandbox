@@ -1,7 +1,7 @@
 import uuid
 from enum import StrEnum
 
-from sqlalchemy import Enum, ForeignKey, String
+from sqlalchemy import Enum, ForeignKey
 from sqlalchemy.orm import Mapped, mapped_column
 
 from .base import Base
@@ -22,15 +22,13 @@ class WorkspaceStatus(StrEnum):
 
 
 class Workspace(IdMixin, TimestampedMixin, Base):
-    """A user's workspace: a file store and the sandbox that mounts it.
+    """A user's workspace: a file store that each turn's sandbox mounts.
 
-    The blob container and the sandbox volume are named after the id, so only the
-    sandbox id is stored.
+    The blob container and the sandbox volume are named after the id, so nothing
+    about them is stored. Sandboxes belong to turns, not to the workspace.
 
     Attributes:
         owner_id: Id of the user who owns the workspace.
-        sandbox_id: Id of the workspace's sandbox, or None before it is created
-            and after the workspace is deleted.
         status: Where the workspace is in its lifecycle. Only ``active`` ones are
             shown to users or provisioned.
     """
@@ -40,9 +38,6 @@ class Workspace(IdMixin, TimestampedMixin, Base):
     owner_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("users.id", ondelete="CASCADE"), index=True
     )
-    # A cache. The sandbox also carries label workspace=<id.hex>, so it can be
-    # found again if this is stale or the write after creating it was lost.
-    sandbox_id: Mapped[str | None] = mapped_column(String(64), unique=True)
     # VARCHAR, not a native enum, so adding a status needs no ALTER TYPE.
     status: Mapped[WorkspaceStatus] = mapped_column(
         Enum(
@@ -63,5 +58,5 @@ class Workspace(IdMixin, TimestampedMixin, Base):
 
     @property
     def sandbox_labels(self) -> dict[str, str]:
-        """Labels the workspace's sandbox is created with and found by."""
+        """Labels every sandbox mounting the workspace is created with and found by."""
         return {"workspace": self.id.hex}
