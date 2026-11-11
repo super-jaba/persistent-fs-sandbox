@@ -45,30 +45,30 @@ async def open_azure_infra(config: AzureConfig) -> AsyncGenerator[AzureInfra]:
 
         @asynccontextmanager
         async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
-            async with open_azure_infra(settings.azure) as infra:
+            async with open_azure_infra(settings.AZURE) as infra:
                 app.state.azure = infra
                 yield
     """
     async with (
         DefaultAzureCredential() as credential,
         BlobServiceClient(
-            f"https://{config.storage_account}.blob.core.windows.net", credential
+            f"https://{config.STORAGE_ACCOUNT}.blob.core.windows.net", credential
         ) as blobs,
         SandboxGroupClient(
-            endpoint_for_region(config.sandbox_region),
+            endpoint_for_region(config.SANDBOX_REGION),
             credential,
-            subscription_id=config.subscription_id,
-            resource_group=config.sandbox_resource_group,
-            sandbox_group=config.sandbox_group,
+            subscription_id=config.SUBSCRIPTION_ID,
+            resource_group=config.SANDBOX_RESOURCE_GROUP,
+            sandbox_group=config.SANDBOX_GROUP,
         ) as sandbox_group,
     ):
         yield AzureInfra(
             blobs=WorkspaceBlobStore(
-                blobs, storage_account_id=config.storage_account_id
+                blobs, storage_account_id=config.STORAGE_ACCOUNT_ID
             ),
             sandboxes=AzureSandboxes(
                 sandbox_group,
-                spec=SandboxSpec(disk=config.sandbox_disk),
-                volume_identity_id=config.sandbox_volume_identity_id,
+                spec=SandboxSpec(disk=config.SANDBOX_DISK),
+                volume_identity_id=config.SANDBOX_VOLUME_IDENTITY_ID,
             ),
         )

@@ -92,7 +92,7 @@ async def sign_in(form: CredentialsForm, ...) -> TokenResponse:
    from api.main import create_app
    from api.settings import Settings
 
-   app = create_app(Settings(debug=True, database_url="postgresql+asyncpg://x@localhost/x", jwt_secret="x"))
+   app = create_app(Settings(DEBUG=True, DATABASE_URL="postgresql+asyncpg://x@localhost/x", JWT_SECRET="x"))
    for path, ops in app.openapi()["paths"].items():
        for method, op in ops.items():
            assert op.get("summary") and op.get("description"), (method, path)

@@ -1,13 +1,17 @@
 from functools import lru_cache
 from pathlib import Path
+from typing import Any
 
-from pydantic import SecretStr
+from pydantic import SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from core.infra.azure import AzureConfig
+from core.logs import LogLevel
 
 # apps/api/.env: src/api/settings.py -> src/api -> src -> apps/api
 ENV_FILE = Path(__file__).resolve().parents[2] / ".env"
+# Values of API_LOG_LEVEL that mean "don't configure logging".
+_LOGGING_DISABLED = frozenset({"NONE", "OFF"})
 
 
 class Settings(BaseSettings):
@@ -17,16 +21,18 @@ class Settings(BaseSettings):
     package, so the working directory the server starts from doesn't matter.
 
     Attributes:
-        debug: Serve the OpenAPI docs and auto-reload the server on code changes.
-        cors_origins: Origins allowed to make cross-origin requests. In env vars and
+        DEBUG: Serve the OpenAPI docs and auto-reload the server on code changes.
+        CORS_ORIGINS: Origins allowed to make cross-origin requests. In env vars and
             ``.env``, give a JSON list, e.g. ``["http://localhost:3000"]``.
-        host: Interface the server binds to.
-        port: Port the server listens on.
-        database_url: Async SQLAlchemy URL of the database, e.g.
+        HOST: Interface the server binds to.
+        PORT: Port the server listens on.
+        LOG_LEVEL: Root log level, or None to leave logging unconfigured. Set
+            ``API_LOG_LEVEL=NONE`` (or ``OFF``) for None.
+        DATABASE_URL: Async SQLAlchemy URL of the database, e.g.
             ``postgresql+asyncpg://app:app@localhost:5432/app``.
-        jwt_secret: Key that signs and verifies access tokens (HS256).
-        jwt_ttl_minutes: How long an access token stays valid.
-        azure: Workspace storage and sandbox group, from ``API_AZURE__``-prefixed
+        JWT_SECRET: Key that signs and verifies access tokens (HS256).
+        JWT_TTL_MINUTES: How long an access token stays valid.
+        AZURE: Workspace storage and sandbox group, from ``API_AZURE__``-prefixed
             env vars (e.g. ``API_AZURE__STORAGE_ACCOUNT``). ``make infra-outputs``
             prints them.
     """
@@ -38,14 +44,24 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
-    debug: bool = False
-    cors_origins: list[str] = []
-    host: str = "127.0.0.1"
-    port: int = 8000
-    database_url: str
-    jwt_secret: SecretStr
-    jwt_ttl_minutes: int = 60
-    azure: AzureConfig
+    DEBUG: bool = False
+    CORS_ORIGINS: list[str] = []
+    HOST: str = "127.0.0.1"
+    PORT: int = 8000
+    LOG_LEVEL: LogLevel | None = "INFO"
+    DATABASE_URL: str
+    JWT_SECRET: SecretStr
+    JWT_TTL_MINUTES: int = 60
+    AZURE: AzureConfig
+
+    @field_validator("LOG_LEVEL", mode="before")
+    @classmethod
+    def _parse_log_level(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            value = value.strip().upper()
+            if value in _LOGGING_DISABLED:
+                return None
+        return value
 
 
 @lru_cache

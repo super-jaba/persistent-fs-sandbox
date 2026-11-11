@@ -19,13 +19,13 @@ class CoreSettings(BaseSettings):
     Env vars take precedence over ``.env``.
 
     Attributes:
-        database_url: Async SQLAlchemy URL of the database, from ``DATABASE_URL``,
+        DATABASE_URL: Async SQLAlchemy URL of the database, from ``DATABASE_URL``,
             e.g. ``postgresql+asyncpg://app:app@localhost:5432/app``.
     """
 
     model_config = SettingsConfigDict(env_file=ENV_FILE, extra="ignore")
 
-    database_url: str
+    DATABASE_URL: str
 
 
 @lru_cache

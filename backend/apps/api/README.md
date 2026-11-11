@@ -21,6 +21,9 @@ Targets:
 
 Routes live in `src/api/routers/`, one router per resource.
 
+`API_LOG_LEVEL` sets the log level (default `INFO`; `NONE` leaves logging
+unconfigured). Core actions log writes at INFO and reads at DEBUG.
+
 ## Auth
 
 - `POST /auth/sign-up` and `POST /auth/sign-in` take form-encoded `username` and

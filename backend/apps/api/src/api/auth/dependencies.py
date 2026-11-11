@@ -22,11 +22,11 @@ def get_token_codec(settings: Annotated[Settings, Depends(get_settings)]) -> Tok
         settings: API settings holding the JWT secret and lifetime.
 
     Returns:
-        A codec signing with ``settings.jwt_secret``.
+        A codec signing with ``settings.JWT_SECRET``.
     """
     return TokenCodec(
-        secret=settings.jwt_secret.get_secret_value(),
-        ttl=timedelta(minutes=settings.jwt_ttl_minutes),
+        secret=settings.JWT_SECRET.get_secret_value(),
+        ttl=timedelta(minutes=settings.JWT_TTL_MINUTES),
     )
 
 
