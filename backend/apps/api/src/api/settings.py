@@ -32,6 +32,10 @@ class Settings(BaseSettings):
             ``postgresql+asyncpg://app:app@localhost:5432/app``.
         JWT_SECRET: Key that signs and verifies access tokens (HS256).
         JWT_TTL_MINUTES: How long an access token stays valid.
+        SANDBOX_AUTH_SECRET: Value the ``/internal`` routes require in the
+            ``X-Sandbox-Auth`` header. In Azure the sandbox egress proxy adds it
+            from the sandbox group secret ``sandbox-auth``, which must hold the same
+            value.
         AZURE: Workspace storage and sandbox group, from ``API_AZURE__``-prefixed
             env vars (e.g. ``API_AZURE__STORAGE_ACCOUNT``). ``make infra-outputs``
             prints them.
@@ -52,6 +56,7 @@ class Settings(BaseSettings):
     DATABASE_URL: str
     JWT_SECRET: SecretStr
     JWT_TTL_MINUTES: int = 60
+    SANDBOX_AUTH_SECRET: SecretStr
     AZURE: AzureConfig
 
     @field_validator("LOG_LEVEL", mode="before")

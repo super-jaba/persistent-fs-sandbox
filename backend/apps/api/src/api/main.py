@@ -9,7 +9,7 @@ from core.infra.azure import open_azure_infra
 from core.infra.database import DatabaseSessionManager
 from core.logs import configure_logging
 
-from .routers import auth, misc, users, workspaces
+from .routers import auth, conversations, internal, misc, turns, users, workspaces
 from .settings import Settings, get_settings
 
 
@@ -57,6 +57,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             {"name": "auth", "description": "Create accounts and get access tokens."},
             {"name": "users", "description": "User accounts."},
             {"name": "workspaces", "description": "Workspaces and their files."},
+            {
+                "name": "conversations",
+                "description": "Chats with the agent and their history.",
+            },
+            {"name": "turns", "description": "Messages the agent works on."},
         ],
         debug=debug,
         lifespan=lifespan,
@@ -75,6 +80,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(auth.router)
     app.include_router(users.router)
     app.include_router(workspaces.router)
+    app.include_router(conversations.router)
+    app.include_router(turns.router)
+    app.include_router(internal.router)
     return app
 
 

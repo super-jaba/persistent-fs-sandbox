@@ -1,0 +1,144 @@
+"""Routes a turn's runner calls from its sandbox; left out of the public docs.
+
+Every call carries the proxy's ``X-Sandbox-Auth`` header (checked for the whole
+router) and the turn token as ``Authorization: Bearer``. Statuses follow the
+runner contract in ``agent_protocol.routes``: 401/403 mean a bug in auth, 409
+means the turn is no longer running and the runner must stop.
+"""
+
+import json
+import uuid
+from collections.abc import AsyncIterator
+from typing import Any
+
+from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi.responses import StreamingResponse
+
+from agent_protocol import (
+    NDJSON_MEDIA_TYPE,
+    SESSION_ENTRIES,
+    TURN_COMPLETE,
+    TURN_ENTRIES,
+    TURN_EVENTS,
+    EntryAck,
+    EntryBatch,
+    EventBatch,
+    TurnResult,
+)
+from core.conversations import (
+    InvalidSessionIdError,
+    InvalidTurnTokenError,
+    SessionMismatchError,
+    TurnNotActiveError,
+    check_turn_token,
+    complete_turn,
+    ingest_entries,
+    load_entries,
+)
+from core.infra.database.tables import TurnStatus, TurnStopReason
+
+from api.auth.sandbox import TurnToken, require_sandbox_auth
+from api.dependencies import AzureDep, SessionDep
+
+router = APIRouter(
+    tags=["internal"],
+    include_in_schema=False,
+    dependencies=[Depends(require_sandbox_auth)],
+)
+
+
+def _http(exc: Exception) -> HTTPException:
+    match exc:
+        case InvalidTurnTokenError():
+            return HTTPException(status.HTTP_403_FORBIDDEN, str(exc))
+        case TurnNotActiveError() | SessionMismatchError():
+            return HTTPException(status.HTTP_409_CONFLICT, str(exc))
+        case InvalidSessionIdError():
+            return HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc))
+    raise TypeError(f"No status for {type(exc).__name__}") from exc
+
+
+async def _ndjson(entries: AsyncIterator[dict[str, Any]]) -> AsyncIterator[str]:
+    async for entry in entries:
+        yield json.dumps(entry, separators=(",", ":")) + "\n"
+
+
+@router.get(SESSION_ENTRIES)
+async def load_session_entries(
+    session_id: str, token: TurnToken, session: SessionDep, azure: AzureDep
+) -> StreamingResponse:
+    """Stream a session's saved transcript for the SDK's resume, one entry per line."""
+    try:
+        entries = await load_entries(
+            session, azure.transcripts, session_id=session_id, token=token
+        )
+    except (InvalidSessionIdError, InvalidTurnTokenError) as exc:
+        raise _http(exc) from exc
+    # The request's session stays open until the body is sent: request-scoped
+    # dependencies exit after the response.
+    return StreamingResponse(_ndjson(entries), media_type=NDJSON_MEDIA_TYPE)
+
+
+@router.post(TURN_ENTRIES)
+async def save_turn_entries(
+    turn_id: uuid.UUID,
+    batch: EntryBatch,
+    token: TurnToken,
+    session: SessionDep,
+    azure: AzureDep,
+) -> EntryAck:
+    """Save a save point's transcript entries; the response is the ack."""
+    try:
+        stored = await ingest_entries(
+            session,
+            azure.transcripts,
+            turn_id=turn_id,
+            token=token,
+            session_id=str(batch.session_id),
+            entries=batch.entries,
+        )
+    except (
+        InvalidSessionIdError,
+        InvalidTurnTokenError,
+        TurnNotActiveError,
+        SessionMismatchError,
+    ) as exc:
+        raise _http(exc) from exc
+    return EntryAck(stored=stored)
+
+
+@router.post(TURN_COMPLETE, status_code=status.HTTP_204_NO_CONTENT)
+async def complete_turn_route(
+    turn_id: uuid.UUID, result: TurnResult, token: TurnToken, session: SessionDep
+) -> None:
+    """Record the result the runner reports and finish the turn."""
+    try:
+        await complete_turn(
+            session,
+            turn_id=turn_id,
+            token=token,
+            # The protocol enums carry core's values.
+            status=TurnStatus(result.status.value),
+            session_id=str(result.session_id) if result.session_id else None,
+            stop_reason=(
+                TurnStopReason(result.stop_reason.value) if result.stop_reason else None
+            ),
+            result_subtype=result.result_subtype,
+            usage=result.usage,
+        )
+    except (InvalidSessionIdError, InvalidTurnTokenError, TurnNotActiveError) as exc:
+        raise _http(exc) from exc
+    # TODO: release the turn's sandbox and publish a turn_status event once the
+    # launcher and streams exist.
+
+
+@router.post(TURN_EVENTS, status_code=status.HTTP_204_NO_CONTENT)
+async def publish_turn_events(
+    turn_id: uuid.UUID, batch: EventBatch, token: TurnToken, session: SessionDep
+) -> None:
+    """Accept a batch of live events; never writes to the database."""
+    try:
+        await check_turn_token(session, turn_id=turn_id, token=token)
+    except (InvalidTurnTokenError, TurnNotActiveError) as exc:
+        raise _http(exc) from exc
+    # TODO: publish_events to the turn's Redis stream; dropped until streams exist.
