@@ -1,11 +1,11 @@
 import uuid
 from datetime import timedelta
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.infra.azure import AzureInfra
-from core.infra.database.tables import Workspace
+from core.infra.database.tables import Workspace, WorkspaceStatus
 from core.infra.storage import BlobEntry, SignedUrl, WorkspaceBlobStore
 
 from .errors import WorkspaceFileNotFoundError, WorkspaceNotFoundError
@@ -58,14 +58,15 @@ async def provision_workspace(
         The workspace, with ``sandbox_id`` set to its Running sandbox.
 
     Raises:
-        WorkspaceNotFoundError: If the workspace doesn't exist.
+        WorkspaceNotFoundError: If the workspace doesn't exist or is being or has
+            been deleted.
         SandboxStartError: If the sandbox doesn't reach Running.
     """
     # populate_existing: a copy already in the session must not skip the lock.
     workspace = await session.get(
         Workspace, workspace_id, with_for_update=True, populate_existing=True
     )
-    if workspace is None:
+    if workspace is None or workspace.status != WorkspaceStatus.ACTIVE:
         raise WorkspaceNotFoundError(f"Workspace {workspace_id} not found.")
 
     sandboxes = infra.sandboxes
@@ -94,27 +95,39 @@ async def provision_workspace(
 async def delete_workspace(
     session: AsyncSession, infra: AzureInfra, *, workspace_id: uuid.UUID
 ) -> None:
-    """Delete a workspace: its sandboxes, volume, files and row.
+    """Delete a workspace: its sandboxes, volume and files.
 
-    Cloud resources go first and the row last, so a call that fails part-way can
-    be repeated to finish. The row lock makes a concurrent ``provision_workspace``
-    wait, then fail with ``WorkspaceNotFoundError`` instead of recreating anything.
-    The files are deleted for good.
+    The workspace is marked ``deleting`` and committed first, so users stop seeing
+    it at once and ``provision_workspace`` refuses it. Then the cloud resources go,
+    and it ends as ``deleted``; the row is kept. A call that fails part-way leaves
+    it ``deleting``, and calling again finishes the job. The files are deleted for
+    good.
 
     Args:
-        session: Session to write with. It is committed on success.
+        session: Session to write with. It is committed.
         infra: Azure clients to delete with.
         workspace_id: Id of the workspace.
 
     Raises:
-        WorkspaceNotFoundError: If the workspace doesn't exist.
+        WorkspaceNotFoundError: If the workspace doesn't exist or is already
+            deleted.
         TimeoutError: If a sandbox or the volume still exists after the wait.
     """
-    workspace = await session.get(
-        Workspace, workspace_id, with_for_update=True, populate_existing=True
+    # The UPDATE waits out a provision_workspace holding the row, so a sandbox it
+    # is creating is committed before the listing below can miss it.
+    workspace = await session.scalar(
+        update(Workspace)
+        .where(
+            Workspace.id == workspace_id,
+            Workspace.status.in_([WorkspaceStatus.ACTIVE, WorkspaceStatus.DELETING]),
+        )
+        .values(status=WorkspaceStatus.DELETING)
+        .returning(Workspace)
+        .execution_options(populate_existing=True)
     )
     if workspace is None:
         raise WorkspaceNotFoundError(f"Workspace {workspace_id} not found.")
+    await session.commit()
 
     sandboxes = infra.sandboxes
     # Every sandbox, dead ones included: any of them blocks deleting the volume.
@@ -129,14 +142,15 @@ async def delete_workspace(
     await sandboxes.delete_volume(workspace.storage_name)
     await infra.blobs.delete_container(workspace.storage_name)
 
-    await session.delete(workspace)
+    workspace.status = WorkspaceStatus.DELETED
+    workspace.sandbox_id = None
     await session.commit()
 
 
 async def get_workspace(
     session: AsyncSession, *, workspace_id: uuid.UUID, user_id: uuid.UUID
 ) -> Workspace:
-    """Fetch a workspace owned by a user.
+    """Fetch an active workspace owned by a user.
 
     Args:
         session: Session to read with.
@@ -147,11 +161,14 @@ async def get_workspace(
         The workspace.
 
     Raises:
-        WorkspaceNotFoundError: If it doesn't exist or belongs to another user.
+        WorkspaceNotFoundError: If it doesn't exist, belongs to another user, or is
+            being or has been deleted.
     """
     workspace = await session.scalar(
         select(Workspace).where(
-            Workspace.id == workspace_id, Workspace.owner_id == user_id
+            Workspace.id == workspace_id,
+            Workspace.owner_id == user_id,
+            Workspace.status == WorkspaceStatus.ACTIVE,
         )
     )
     if workspace is None:

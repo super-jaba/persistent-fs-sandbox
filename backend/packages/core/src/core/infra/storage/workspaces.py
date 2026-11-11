@@ -81,11 +81,20 @@ class WorkspaceBlobStore:
         container under a live mount fails silently: the sandbox keeps reading from
         cache and its writes report success but are lost.
 
+        A container Azure is still deleting counts as deleted, so a repeated call
+        right after one that succeeded doesn't fail.
+
         Args:
             container: Container name.
         """
-        with contextlib.suppress(ResourceNotFoundError):
+        try:
             await self._blobs.delete_container(container)
+        except ResourceNotFoundError:
+            pass
+        except ResourceExistsError as exc:
+            # The storage SDK sets error_code at runtime; it isn't declared.
+            if getattr(exc, "error_code", None) != "ContainerBeingDeleted":
+                raise
 
     async def list_dir(self, container: str, prefix: str = "") -> list[BlobEntry]:
         """List one directory level of a container.
