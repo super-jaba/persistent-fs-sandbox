@@ -28,10 +28,10 @@ Layer -> resource group (names come from `common/naming.bicep`):
 
 | Layer | Group | Purpose |
 |---|---|---|
-| shared | rg1 | Log Analytics, ACR, Key Vault, user-assigned identities (planned) |
+| shared | rg1 | user-assigned identities; Log Analytics, ACR, Key Vault (planned) |
 | app | rg2 | ACA environment, API Container App, jobs (planned) |
 | compute | rg3 | ACA sandbox group |
-| data | rg4 | workspace storage, databases (planned) |
+| data | rg4 | workspace storage; databases (planned) |
 | - | rg5 | scratch; never referenced by main.bicep |
 
 Read `main.bicep` for what actually exists today; this table is the intended split.

@@ -1,0 +1,285 @@
+from collections.abc import Mapping
+
+from azure.containerapps.sandbox import (
+    AzureBlobByoManagedIdentityAuth,
+    Sandbox,
+    SandboxGroupIdentitySelector,
+    SandboxVolume,
+)
+from azure.containerapps.sandbox.aio import SandboxGroupClient
+from azure.core.exceptions import HttpResponseError, ResourceNotFoundError
+
+from core.infra.errors import SandboxStartError, VolumeInUseError
+
+from .models import ExecResult, SandboxRef, SandboxSpec
+
+# A sandbox with a BYO volume is normally Running in about 2.5 s.
+START_TIMEOUT_SECONDS = 300
+# Deleting a volume took about 15 s to reach 404 in the experiment.
+DELETE_TIMEOUT_SECONDS = 300
+# Sandboxes in these states are never reused.
+DEAD_STATES = frozenset({"failed", "deleting"})
+
+
+class AzureSandboxes:
+    """Sandboxes in one ACA sandbox group, and the blob volumes they mount.
+
+    Wraps the Azure SDK only: callers choose volume names and labels. A volume is
+    an ``AzureBlobByo`` volume over one workspace container, mounted through the
+    group's user-assigned identity.
+
+    Example::
+
+        async with open_azure_infra(config) as infra:
+            container_id = infra.blobs.container_resource_id("ws-7f3a")
+            await infra.sandboxes.ensure_volume(
+                "ws-7f3a", container_resource_id=container_id
+            )
+            ref = await infra.sandboxes.find_sandbox(
+                sandbox_id=None, labels={"workspace": "7f3a"}
+            )
+            if ref is None:
+                ref = await infra.sandboxes.create_sandbox(
+                    volume_name="ws-7f3a", labels={"workspace": "7f3a"}
+                )
+            else:
+                ref = await infra.sandboxes.ensure_running(ref.id)
+            result = await infra.sandboxes.exec(ref.id, "ls -la /workspace")
+    """
+
+    def __init__(
+        self, client: SandboxGroupClient, *, spec: SandboxSpec, volume_identity_id: str
+    ) -> None:
+        """Wrap an open sandbox group client.
+
+        Args:
+            client: Async client for the sandbox group. The caller owns it and
+                closes it.
+            spec: Image, size and mount path for new sandboxes.
+            volume_identity_id: Resource ID of the user-assigned identity attached
+                to the group that may read and write the workspace containers.
+        """
+        self._client = client
+        self._spec = spec
+        self._volume_identity_id = volume_identity_id
+
+    async def ensure_volume(self, name: str, *, container_resource_id: str) -> None:
+        """Create a blob volume over a container if it doesn't exist yet.
+
+        Args:
+            name: Volume name within the sandbox group.
+            container_resource_id: ARM ID of the blob container, from
+                ``WorkspaceBlobStore.container_resource_id``.
+        """
+        try:
+            await self._client.get_volume(name)
+            return
+        except ResourceNotFoundError:
+            pass
+        auth = AzureBlobByoManagedIdentityAuth(
+            identity=SandboxGroupIdentitySelector(
+                kind="UserAssigned", resource_id=self._volume_identity_id
+            )
+        )
+        try:
+            await self._client.create_volume(
+                name,
+                type="AzureBlobByo",
+                storage_container_resource_id=container_resource_id,
+                auth=auth,
+            )
+        except HttpResponseError as exc:
+            # The SDK has no mapping for 409: another caller created it first.
+            if exc.status_code != 409:
+                raise
+
+    async def delete_volume(self, name: str) -> None:
+        """Delete a volume and wait until it is gone; a missing volume is fine.
+
+        The container and its blobs are untouched. Recreating the volume over the
+        same container shows the same files.
+
+        Args:
+            name: Volume name within the sandbox group.
+
+        Raises:
+            VolumeInUseError: If any sandbox, running or stopped, still mounts it.
+            TimeoutError: If the volume still exists after the wait.
+        """
+        try:
+            poller = await self._client.begin_delete_volume(
+                name, polling_timeout=DELETE_TIMEOUT_SECONDS
+            )
+        except ResourceNotFoundError:
+            return
+        except HttpResponseError as exc:
+            code = exc.error.code if exc.error else None
+            if exc.status_code == 409 and code in (None, "GlobalVolumeInUse"):
+                raise VolumeInUseError(f"Volume {name!r} is used by a sandbox") from exc
+            raise
+        await poller.result()
+
+    async def find_sandbox(
+        self, *, sandbox_id: str | None, labels: Mapping[str, str]
+    ) -> SandboxRef | None:
+        """Find a usable sandbox, by ID first and then by labels.
+
+        Args:
+            sandbox_id: ID remembered from an earlier ``create_sandbox``, if any.
+            labels: Labels the sandbox was created with; all must match.
+
+        Returns:
+            The sandbox, which may still be Creating, or None if there is none.
+            Sandboxes that are Failed or Deleting are skipped.
+        """
+        if sandbox_id is not None:
+            try:
+                sandbox = await self._client.get_sandbox(sandbox_id)
+            except ResourceNotFoundError:
+                pass
+            else:
+                if not _is_dead(sandbox):
+                    return _to_ref(sandbox)
+        async for sandbox in self._client.list_sandboxes(labels=dict(labels)):
+            if not _is_dead(sandbox):
+                return _to_ref(sandbox)
+        return None
+
+    async def list_sandboxes(self, *, labels: Mapping[str, str]) -> list[SandboxRef]:
+        """List every sandbox with these labels, in any state.
+
+        Unlike ``find_sandbox`` this includes Failed and Deleting sandboxes, which
+        still keep their volume from being deleted.
+
+        Args:
+            labels: Labels the sandboxes were created with; all must match.
+
+        Returns:
+            The matching sandboxes.
+        """
+        return [
+            _to_ref(sandbox)
+            async for sandbox in self._client.list_sandboxes(labels=dict(labels))
+        ]
+
+    async def create_sandbox(
+        self, *, volume_name: str, labels: Mapping[str, str]
+    ) -> SandboxRef:
+        """Create a sandbox with a volume mounted and wait until it is Running.
+
+        Args:
+            volume_name: Volume to mount at ``spec.mount_path``; create it first
+                with ``ensure_volume``.
+            labels: Labels to find the sandbox by later.
+
+        Returns:
+            The Running sandbox.
+
+        Raises:
+            SandboxStartError: If the sandbox fails or isn't Running in time.
+        """
+        spec = self._spec
+        source = (
+            {"disk_id": spec.disk_image_id}
+            if spec.disk_image_id
+            else {"disk": spec.disk}
+        )
+        try:
+            # Never pass snapshot_id: the SDK rejects volumes with it.
+            poller = await self._client.begin_create_sandbox(
+                **source,
+                cpu=spec.cpu,
+                memory=spec.memory,
+                auto_suspend_seconds=spec.auto_suspend_seconds,
+                labels=dict(labels),
+                volumes=[
+                    SandboxVolume(volume_name=volume_name, mountpoint=spec.mount_path)
+                ],
+                polling_timeout=START_TIMEOUT_SECONDS,
+            )
+            sandbox_client = await poller.result()
+            sandbox = await sandbox_client.get()
+        except (TimeoutError, RuntimeError) as exc:
+            raise SandboxStartError(str(exc)) from exc
+        return _to_ref(sandbox)
+
+    async def ensure_running(self, sandbox_id: str) -> SandboxRef:
+        """Bring a found sandbox to Running, resuming it if it is stopped.
+
+        A sandbox that is Creating or Resuming is waited for; one that is Stopped
+        or Suspended (e.g. by the auto-suspend timeout) is resumed first. A Running
+        sandbox costs one GET.
+
+        Args:
+            sandbox_id: Sandbox ID.
+
+        Returns:
+            The Running sandbox.
+
+        Raises:
+            SandboxStartError: If the sandbox is Failed, Deleting or administratively
+                disabled, or isn't Running in time.
+        """
+        sandbox_client = self._client.get_sandbox_client(sandbox_id)
+        try:
+            sandbox = await sandbox_client.get()
+            state = (sandbox.state or "").lower()
+            if state in ("creating", "resuming"):
+                sandbox = await sandbox_client.wait_for_running(
+                    timeout=START_TIMEOUT_SECONDS
+                )
+            elif state != "running":
+                # Resumes Stopped/Suspended; raises RuntimeError if disabled or
+                # terminal.
+                await sandbox_client.ensure_running(timeout=START_TIMEOUT_SECONDS)
+                sandbox = await sandbox_client.get()
+        except (TimeoutError, RuntimeError) as exc:
+            raise SandboxStartError(str(exc)) from exc
+        return _to_ref(sandbox)
+
+    async def exec(self, sandbox_id: str, command: str) -> ExecResult:
+        """Run a shell command in a Running sandbox and wait for it to finish.
+
+        Never interpolate untrusted input into ``command``; quote arguments with
+        ``shlex.quote``.
+
+        Args:
+            sandbox_id: Sandbox ID.
+            command: Shell command line, run from the sandbox's default directory.
+
+        Returns:
+            The command's exit code and output.
+        """
+        sandbox_client = self._client.get_sandbox_client(sandbox_id)
+        result = await sandbox_client.exec(command)
+        return ExecResult(
+            exit_code=result.exit_code, stdout=result.stdout, stderr=result.stderr
+        )
+
+    async def delete_sandbox(self, sandbox_id: str) -> None:
+        """Delete a sandbox and wait until it is gone; a missing sandbox is fine.
+
+        Args:
+            sandbox_id: Sandbox ID.
+
+        Raises:
+            TimeoutError: If the sandbox still exists after the wait.
+        """
+        sandbox_client = self._client.get_sandbox_client(sandbox_id)
+        try:
+            poller = await sandbox_client.begin_delete(
+                polling_timeout=DELETE_TIMEOUT_SECONDS
+            )
+        except ResourceNotFoundError:
+            return
+        await poller.result()
+
+
+def _is_dead(sandbox: Sandbox) -> bool:
+    return (sandbox.state or "").lower() in DEAD_STATES
+
+
+def _to_ref(sandbox: Sandbox) -> SandboxRef:
+    return SandboxRef(
+        id=sandbox.id, state=sandbox.state or "", labels=dict(sandbox.labels)
+    )

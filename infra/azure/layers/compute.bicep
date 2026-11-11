@@ -16,6 +16,9 @@ param settings sandboxGroupSettings
 @description('Object IDs of managed identities that may create and drive sandboxes (data plane). Empty = only principals that inherit the role from the resource group.')
 param dataOwnerPrincipalIds string[] = []
 
+@description('Resource ID of the user-assigned identity the group uses to mount BYO blob volumes (from the shared layer).')
+param groupIdentityId string
+
 @description('Tags applied to every resource in this layer.')
 param tags object
 
@@ -27,6 +30,12 @@ resource sandboxGroup 'Microsoft.App/sandboxGroups@2026-02-01-preview' = {
   name: sandboxGroupName
   location: location
   tags: layerTags
+  identity: {
+    type: 'UserAssigned'
+    userAssignedIdentities: {
+      '${groupIdentityId}': {}
+    }
+  }
   properties: {
     defaultCpu: settings.cpu
     defaultMemory: settings.memory

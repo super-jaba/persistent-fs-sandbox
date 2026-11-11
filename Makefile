@@ -90,7 +90,7 @@ INFRA_ARGS       := --resource-group $(INFRA_RG) --name $(INFRA_DEPLOYMENT) \
 
 INFRA_SOURCES    := $(shell find $(INFRA_DIR) -name '*.bicep' -o -name '*.bicepparam')
 
-.PHONY: infra-format infra-format-check infra-lint infra-whatif infra-deploy
+.PHONY: infra-format infra-format-check infra-lint infra-whatif infra-deploy infra-outputs
 
 infra-format:
 	@for f in $(INFRA_SOURCES); do az bicep format --file $$f || exit 1; done
@@ -111,3 +111,9 @@ infra-whatif: infra-lint
 
 infra-deploy: infra-lint
 	az deployment group create $(INFRA_ARGS) --confirm-with-what-if
+
+# Prints the deployment outputs the API needs, as lines for backend/apps/api/.env.
+infra-outputs:
+	@az deployment group show --resource-group $(INFRA_RG) --name $(INFRA_DEPLOYMENT) \
+		--query properties.outputs -o json \
+	| python3 $(INFRA_DIR)/scripts/outputs_to_env.py "$$(az account show --query id -o tsv)"

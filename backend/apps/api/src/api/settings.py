@@ -4,6 +4,8 @@ from pathlib import Path
 from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from core.infra.azure import AzureConfig
+
 # apps/api/.env: src/api/settings.py -> src/api -> src -> apps/api
 ENV_FILE = Path(__file__).resolve().parents[2] / ".env"
 
@@ -24,10 +26,16 @@ class Settings(BaseSettings):
             ``postgresql+asyncpg://app:app@localhost:5432/app``.
         jwt_secret: Key that signs and verifies access tokens (HS256).
         jwt_ttl_minutes: How long an access token stays valid.
+        azure: Workspace storage and sandbox group, from ``API_AZURE__``-prefixed
+            env vars (e.g. ``API_AZURE__STORAGE_ACCOUNT``). ``make infra-outputs``
+            prints them.
     """
 
     model_config = SettingsConfigDict(
-        env_file=ENV_FILE, env_prefix="API_", extra="ignore"
+        env_file=ENV_FILE,
+        env_prefix="API_",
+        env_nested_delimiter="__",
+        extra="ignore",
     )
 
     debug: bool = False
@@ -37,6 +45,7 @@ class Settings(BaseSettings):
     database_url: str
     jwt_secret: SecretStr
     jwt_ttl_minutes: int = 60
+    azure: AzureConfig
 
 
 @lru_cache
