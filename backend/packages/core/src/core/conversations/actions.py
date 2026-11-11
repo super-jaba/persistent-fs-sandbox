@@ -125,11 +125,12 @@ async def start_turn(
     conversation_id: uuid.UUID,
     user_id: uuid.UUID,
     prompt: str,
-) -> tuple[Turn, str]:
+) -> Turn:
     """Record a new user message as a ``starting`` turn.
 
     The turn lock (a partial unique index) admits one starting or running turn
-    per conversation, so concurrent calls can't both succeed.
+    per conversation, so concurrent calls can't both succeed. The turn has no
+    runner token yet; ``set_turn_running`` issues one when it is launched.
 
     Args:
         session: Session to write with. It is committed on success.
@@ -138,8 +139,7 @@ async def start_turn(
         prompt: The user's message, at most ``MAX_PROMPT_LENGTH`` characters.
 
     Returns:
-        The turn, and the bearer token for its runner. The token is not stored and
-        can't be recovered later.
+        The turn.
 
     Raises:
         InvalidPromptError: If ``prompt`` is blank or too long.
@@ -157,8 +157,7 @@ async def start_turn(
         session, conversation_id=conversation_id, user_id=user_id
     )
 
-    token, token_hash = new_turn_token()
-    turn = Turn(conversation_id=conversation.id, prompt=prompt, token_hash=token_hash)
+    turn = Turn(conversation_id=conversation.id, prompt=prompt)
     session.add(turn)
     try:
         await session.commit()
@@ -170,17 +169,19 @@ async def start_turn(
             ) from exc
         raise
     logger.info("Started turn %s in conversation %s", turn.id, conversation_id)
-    return turn, token
+    return turn
 
 
 async def set_turn_running(
     session: AsyncSession, *, turn_id: uuid.UUID, sandbox_id: str
-) -> Turn:
-    """Move a ``starting`` turn to ``running`` in the sandbox that will run it.
+) -> tuple[Turn, str]:
+    """Move a ``starting`` turn to ``running`` and issue its runner's token.
 
-    Call it before starting the runner, which is only let in once the turn is
-    ``running``. Sets ``last_seen_at``, so a runner that never reaches its first
-    save point is judged from here.
+    Call it once the sandbox exists and before writing ``turn.json``: the token
+    goes into it, and the runner is only let in once the turn is ``running``.
+    Issuing the token here rather than in ``start_turn`` means whoever launches
+    the turn holds it, and each launch gets its own. Sets ``last_seen_at``, so a
+    runner that never reaches its first save point is judged from here.
 
     Args:
         session: Session to write with. It is committed on success.
@@ -188,17 +189,22 @@ async def set_turn_running(
         sandbox_id: Id of the sandbox created for the turn.
 
     Returns:
-        The turn.
+        The turn, and the bearer token for its runner. The token is not stored and
+        can't be recovered later.
 
     Raises:
         TurnNotFoundError: If no turn has this id.
         TurnNotActiveError: If the turn isn't ``starting``.
     """
+    token, token_hash = new_turn_token()
     turn = await session.scalar(
         update(Turn)
         .where(Turn.id == turn_id, Turn.status == TurnStatus.STARTING)
         .values(
-            status=TurnStatus.RUNNING, sandbox_id=sandbox_id, last_seen_at=func.now()
+            status=TurnStatus.RUNNING,
+            sandbox_id=sandbox_id,
+            token_hash=token_hash,
+            last_seen_at=func.now(),
         )
         .returning(Turn)
         .execution_options(populate_existing=True)
@@ -209,7 +215,7 @@ async def set_turn_running(
         raise TurnNotActiveError(f"Turn {turn_id} is not starting.")
     await session.commit()
     logger.info("Turn %s is running in sandbox %s", turn_id, sandbox_id)
-    return turn
+    return turn, token
 
 
 async def get_turn(

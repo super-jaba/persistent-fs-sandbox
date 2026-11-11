@@ -25,14 +25,17 @@ def hash_turn_token(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
 
-def token_matches(token: str, token_hash: str) -> bool:
+def token_matches(token: str, token_hash: str | None) -> bool:
     """Check a presented turn token against a stored hash in constant time.
 
     Args:
         token: Token sent by the runner.
-        token_hash: ``Turn.token_hash`` of the turn it claims.
+        token_hash: ``Turn.token_hash`` of the turn it claims; None for a turn
+            that hasn't been launched, which no token matches.
 
     Returns:
         True if ``token`` hashes to ``token_hash``.
     """
+    if token_hash is None:
+        return False
     return hmac.compare_digest(hash_turn_token(token), token_hash)

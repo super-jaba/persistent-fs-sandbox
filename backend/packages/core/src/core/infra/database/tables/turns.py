@@ -55,8 +55,9 @@ class Turn(IdMixin, TimestampedMixin, Base):
         conversation_id: Id of the conversation the turn belongs to.
         status: Where the turn is in its lifecycle.
         prompt: The user's message.
-        token_hash: sha256 hex of the per-turn bearer token the runner sends; the
-            token itself is never stored.
+        token_hash: sha256 hex of the bearer token the runner sends; the token
+            itself is never stored. None until the turn is launched, so nothing can
+            act for a ``starting`` turn; replaced on every launch.
         sandbox_id: Id of the sandbox running the turn, once it has one.
         started_at: When the turn was created.
         finished_at: When it ended as ``completed`` or ``failed``.
@@ -96,7 +97,7 @@ class Turn(IdMixin, TimestampedMixin, Base):
         default=TurnStatus.STARTING,
     )
     prompt: Mapped[str] = mapped_column(Text)
-    token_hash: Mapped[str] = mapped_column(String(64))
+    token_hash: Mapped[str | None] = mapped_column(String(64))
     sandbox_id: Mapped[str | None] = mapped_column(String(64))
     started_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
