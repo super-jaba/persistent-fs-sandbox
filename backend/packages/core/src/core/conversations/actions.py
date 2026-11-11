@@ -2,7 +2,6 @@ import json
 import logging
 import uuid
 from collections.abc import AsyncIterator, Mapping, Sequence
-from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import func, select, update
@@ -380,7 +379,6 @@ async def complete_turn(
     stop_reason: TurnStopReason | None = None,
     result_subtype: str | None = None,
     usage: dict[str, Any] | None = None,
-    cost_usd: Decimal | None = None,
 ) -> Turn:
     """Record the result a turn's runner reports and finish the turn.
 
@@ -397,7 +395,6 @@ async def complete_turn(
         stop_reason: Why a failed turn stopped.
         result_subtype: Subtype of the SDK's result message.
         usage: Token usage reported by the SDK.
-        cost_usd: Cost reported by the SDK, in US dollars.
 
     Returns:
         The finished turn.
@@ -421,7 +418,6 @@ async def complete_turn(
     turn.stop_reason = stop_reason
     turn.result_subtype = result_subtype
     turn.usage = usage
-    turn.cost_usd = cost_usd
     turn.finished_at = func.now()
     await session.commit()
     # Load the server-set finished_at, so callers don't trigger IO reading it.

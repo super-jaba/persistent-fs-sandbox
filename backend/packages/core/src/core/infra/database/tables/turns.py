@@ -1,6 +1,5 @@
 import uuid
 from datetime import datetime
-from decimal import Decimal
 from enum import StrEnum
 from typing import Any
 
@@ -9,7 +8,6 @@ from sqlalchemy import (
     Enum,
     ForeignKey,
     Index,
-    Numeric,
     String,
     Text,
     func,
@@ -66,7 +64,6 @@ class Turn(IdMixin, TimestampedMixin, Base):
         stop_reason: Why a failed turn stopped (a ``TurnStopReason`` value).
         result_subtype: Subtype of the SDK's result message, e.g. ``"success"``.
         usage: Token usage reported by the SDK.
-        cost_usd: Cost reported by the SDK, in US dollars.
     """
 
     __tablename__ = "turns"
@@ -108,4 +105,3 @@ class Turn(IdMixin, TimestampedMixin, Base):
     stop_reason: Mapped[str | None] = mapped_column(Text)
     result_subtype: Mapped[str | None] = mapped_column(Text)
     usage: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
-    cost_usd: Mapped[Decimal | None] = mapped_column(Numeric)

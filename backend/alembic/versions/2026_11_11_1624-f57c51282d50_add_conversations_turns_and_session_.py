@@ -1,8 +1,8 @@
 """add conversations turns and session entries
 
-Revision ID: 98e6e0cfd59b
+Revision ID: f57c51282d50
 Revises: 94faf5500f5c
-Create Date: 2026-11-11 15:53:50.711394
+Create Date: 2026-11-11 16:24:51.257958
 
 """
 
@@ -13,7 +13,7 @@ from alembic import op
 from sqlalchemy.dialects import postgresql
 
 # revision identifiers, used by Alembic.
-revision: str = "98e6e0cfd59b"
+revision: str = "f57c51282d50"
 down_revision: str | Sequence[str] | None = "94faf5500f5c"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
@@ -90,7 +90,6 @@ def upgrade() -> None:
         sa.Column("stop_reason", sa.Text(), nullable=True),
         sa.Column("result_subtype", sa.Text(), nullable=True),
         sa.Column("usage", postgresql.JSONB(astext_type=sa.Text()), nullable=True),
-        sa.Column("cost_usd", sa.Numeric(), nullable=True),
         sa.Column(
             "created_at",
             sa.DateTime(timezone=True),
