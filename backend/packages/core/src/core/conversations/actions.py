@@ -179,7 +179,8 @@ async def set_turn_running(
     """Move a ``starting`` turn to ``running`` in the sandbox that will run it.
 
     Call it before starting the runner, which is only let in once the turn is
-    ``running``.
+    ``running``. Sets ``last_seen_at``, so a runner that never reaches its first
+    save point is judged from here.
 
     Args:
         session: Session to write with. It is committed on success.
@@ -196,7 +197,9 @@ async def set_turn_running(
     turn = await session.scalar(
         update(Turn)
         .where(Turn.id == turn_id, Turn.status == TurnStatus.STARTING)
-        .values(status=TurnStatus.RUNNING, sandbox_id=sandbox_id)
+        .values(
+            status=TurnStatus.RUNNING, sandbox_id=sandbox_id, last_seen_at=func.now()
+        )
         .returning(Turn)
         .execution_options(populate_existing=True)
     )
@@ -385,13 +388,17 @@ async def complete_turn(
     The sandbox is not released here; the caller does that with the returned
     turn's ``sandbox_id``.
 
+    The conversation's ``session_id`` is never set here, only by
+    ``ingest_entries``: a session with no saved entries can't be resumed, and
+    pinning it would reject the fresh session the next turn starts.
+
     Args:
         session: Session to write with. It is committed on success.
         turn_id: Id of the turn.
         token: The runner's turn token.
         status: ``completed`` or ``failed``.
-        session_id: Claude session UUID, if the runner has one. Stored on the
-            conversation if it has none yet.
+        session_id: Claude session UUID, if the runner has one. Only logged when it
+            differs from the conversation's; a turn can always be finished.
         stop_reason: Why a failed turn stopped.
         result_subtype: Subtype of the SDK's result message.
         usage: Token usage reported by the SDK.
@@ -404,15 +411,21 @@ async def complete_turn(
         InvalidSessionIdError: If ``session_id`` is not a UUID.
         InvalidTurnTokenError: If the turn doesn't exist or the token isn't its.
         TurnNotActiveError: If the turn isn't ``running``.
-        SessionMismatchError: If the conversation has another session id.
     """
     if status not in FINISHED_TURN_STATUSES:
         raise ValueError(f"A turn can't be completed as {status!r}.")
     if session_id is not None:
         session_id = _parse_session_id(session_id)
     turn, conversation = await _lock_running_turn(session, turn_id=turn_id, token=token)
-    if session_id is not None:
-        _claim_session_id(conversation, session_id)
+    stored_session_id = conversation.session_id
+    if None not in (session_id, stored_session_id) and session_id != stored_session_id:
+        logger.warning(
+            "Turn %s reported session %s; conversation %s has %s",
+            turn_id,
+            session_id,
+            conversation.id,
+            stored_session_id,
+        )
 
     turn.status = status
     turn.stop_reason = stop_reason

@@ -60,7 +60,8 @@ class Turn(IdMixin, TimestampedMixin, Base):
         sandbox_id: Id of the sandbox running the turn, once it has one.
         started_at: When the turn was created.
         finished_at: When it ended as ``completed`` or ``failed``.
-        last_seen_at: When the runner last saved transcript entries.
+        last_seen_at: When the runner last saved transcript entries; set when the
+            turn starts running, so it is never None for a running turn.
         stop_reason: Why a failed turn stopped (a ``TurnStopReason`` value).
         result_subtype: Subtype of the SDK's result message, e.g. ``"success"``.
         usage: Token usage reported by the SDK.
