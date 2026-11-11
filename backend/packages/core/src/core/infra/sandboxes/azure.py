@@ -145,6 +145,23 @@ class AzureSandboxes:
                 return _to_ref(sandbox)
         return None
 
+    async def list_sandboxes(self, *, labels: Mapping[str, str]) -> list[SandboxRef]:
+        """List every sandbox with these labels, in any state.
+
+        Unlike ``find_sandbox`` this includes Failed and Deleting sandboxes, which
+        still keep their volume from being deleted.
+
+        Args:
+            labels: Labels the sandboxes were created with; all must match.
+
+        Returns:
+            The matching sandboxes.
+        """
+        return [
+            _to_ref(sandbox)
+            async for sandbox in self._client.list_sandboxes(labels=dict(labels))
+        ]
+
     async def create_sandbox(
         self, *, volume_name: str, labels: Mapping[str, str]
     ) -> SandboxRef:

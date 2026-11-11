@@ -91,6 +91,48 @@ async def provision_workspace(
     return workspace
 
 
+async def delete_workspace(
+    session: AsyncSession, infra: AzureInfra, *, workspace_id: uuid.UUID
+) -> None:
+    """Delete a workspace: its sandboxes, volume, files and row.
+
+    Cloud resources go first and the row last, so a call that fails part-way can
+    be repeated to finish. The row lock makes a concurrent ``provision_workspace``
+    wait, then fail with ``WorkspaceNotFoundError`` instead of recreating anything.
+    The files are deleted for good.
+
+    Args:
+        session: Session to write with. It is committed on success.
+        infra: Azure clients to delete with.
+        workspace_id: Id of the workspace.
+
+    Raises:
+        WorkspaceNotFoundError: If the workspace doesn't exist.
+        TimeoutError: If a sandbox or the volume still exists after the wait.
+    """
+    workspace = await session.get(
+        Workspace, workspace_id, with_for_update=True, populate_existing=True
+    )
+    if workspace is None:
+        raise WorkspaceNotFoundError(f"Workspace {workspace_id} not found.")
+
+    sandboxes = infra.sandboxes
+    # Every sandbox, dead ones included: any of them blocks deleting the volume.
+    refs = await sandboxes.list_sandboxes(labels=workspace.sandbox_labels)
+    ids = {ref.id for ref in refs}
+    if workspace.sandbox_id is not None:
+        ids.add(workspace.sandbox_id)
+    for sandbox_id in ids:
+        await sandboxes.delete_sandbox(sandbox_id)
+    # The volume before the container: deleting a container under a live mount
+    # loses writes silently.
+    await sandboxes.delete_volume(workspace.storage_name)
+    await infra.blobs.delete_container(workspace.storage_name)
+
+    await session.delete(workspace)
+    await session.commit()
+
+
 async def get_workspace(
     session: AsyncSession, *, workspace_id: uuid.UUID, user_id: uuid.UUID
 ) -> Workspace:

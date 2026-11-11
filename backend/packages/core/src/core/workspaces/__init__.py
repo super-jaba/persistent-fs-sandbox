@@ -1,4 +1,4 @@
-"""Workspaces: provisioning their storage and sandbox, and their owners' files."""
+"""Workspaces: provisioning, deletion, and their owners' files."""
 
 from .actions import (
     DOWNLOAD_URL_TTL,
@@ -6,6 +6,7 @@ from .actions import (
     create_download_url,
     create_upload_url,
     create_workspace,
+    delete_workspace,
     get_workspace,
     list_files,
     provision_workspace,
@@ -26,6 +27,7 @@ __all__ = [
     "create_download_url",
     "create_upload_url",
     "create_workspace",
+    "delete_workspace",
     "get_workspace",
     "list_files",
     "normalize_dir_path",
