@@ -1,3 +1,4 @@
+import logging
 import uuid
 from datetime import timedelta
 
@@ -10,6 +11,8 @@ from core.infra.storage import BlobEntry, SignedUrl, WorkspaceBlobStore
 
 from .errors import WorkspaceFileNotFoundError, WorkspaceNotFoundError
 from .paths import normalize_dir_path, normalize_file_path
+
+logger = logging.getLogger(__name__)
 
 UPLOAD_URL_TTL = timedelta(minutes=15)
 DOWNLOAD_URL_TTL = timedelta(minutes=5)
@@ -37,6 +40,7 @@ async def create_workspace(
     workspace = Workspace(owner_id=owner_id)
     session.add(workspace)
     await session.commit()
+    logger.info("Created workspace %s for user %s", workspace.id, owner_id)
     return await provision_workspace(session, infra, workspace_id=workspace.id)
 
 
@@ -68,6 +72,7 @@ async def provision_workspace(
     )
     if workspace is None or workspace.status != WorkspaceStatus.ACTIVE:
         raise WorkspaceNotFoundError(f"Workspace {workspace_id} not found.")
+    logger.info("Provisioning workspace %s", workspace_id)
 
     sandboxes = infra.sandboxes
     ref = await sandboxes.find_sandbox(
@@ -76,8 +81,10 @@ async def provision_workspace(
     if ref is not None:
         # Azure refuses to delete a volume a sandbox references, so a found
         # sandbox means its container and volume exist.
+        logger.info("Workspace %s: reusing sandbox %s", workspace_id, ref.id)
         ref = await sandboxes.ensure_running(ref.id)
     else:
+        logger.info("Workspace %s: creating storage and sandbox", workspace_id)
         name = workspace.storage_name
         await infra.blobs.ensure_container(name)
         await sandboxes.ensure_volume(
@@ -89,6 +96,7 @@ async def provision_workspace(
 
     workspace.sandbox_id = ref.id
     await session.commit()
+    logger.info("Workspace %s is ready (sandbox=%s)", workspace_id, ref.id)
     return workspace
 
 
@@ -128,6 +136,7 @@ async def delete_workspace(
     if workspace is None:
         raise WorkspaceNotFoundError(f"Workspace {workspace_id} not found.")
     await session.commit()
+    logger.info("Deleting workspace %s", workspace_id)
 
     sandboxes = infra.sandboxes
     # Every sandbox, dead ones included: any of them blocks deleting the volume.
@@ -135,6 +144,7 @@ async def delete_workspace(
     ids = {ref.id for ref in refs}
     if workspace.sandbox_id is not None:
         ids.add(workspace.sandbox_id)
+    logger.info("Workspace %s: deleting %d sandbox(es)", workspace_id, len(ids))
     for sandbox_id in ids:
         await sandboxes.delete_sandbox(sandbox_id)
     # The volume before the container: deleting a container under a live mount
@@ -145,6 +155,7 @@ async def delete_workspace(
     workspace.status = WorkspaceStatus.DELETED
     workspace.sandbox_id = None
     await session.commit()
+    logger.info("Deleted workspace %s", workspace_id)
 
 
 async def get_workspace(
@@ -164,6 +175,7 @@ async def get_workspace(
         WorkspaceNotFoundError: If it doesn't exist, belongs to another user, or is
             being or has been deleted.
     """
+    logger.debug("Getting workspace %s for user %s", workspace_id, user_id)
     workspace = await session.scalar(
         select(Workspace).where(
             Workspace.id == workspace_id,
@@ -203,6 +215,7 @@ async def list_files(
             another user.
         InvalidWorkspacePathError: If ``path`` is not a valid folder path.
     """
+    logger.debug("Listing %r in workspace %s", path, workspace_id)
     workspace = await get_workspace(session, workspace_id=workspace_id, user_id=user_id)
     entries = await blobs.list_dir(workspace.storage_name, normalize_dir_path(path))
     return sorted(entries, key=lambda entry: (entry.kind != "folder", entry.path))
@@ -235,6 +248,7 @@ async def create_upload_url(
             another user.
         InvalidWorkspacePathError: If ``path`` is not a valid file path.
     """
+    logger.info("Creating upload URL for %r in workspace %s", path, workspace_id)
     workspace = await get_workspace(session, workspace_id=workspace_id, user_id=user_id)
     return await blobs.signed_url(
         workspace.storage_name,
@@ -270,6 +284,7 @@ async def create_download_url(
         InvalidWorkspacePathError: If ``path`` is not a valid file path.
         WorkspaceFileNotFoundError: If no file exists at ``path``.
     """
+    logger.debug("Creating download URL for %r in workspace %s", path, workspace_id)
     workspace = await get_workspace(session, workspace_id=workspace_id, user_id=user_id)
     path = normalize_file_path(path)
     if not await blobs.exists(workspace.storage_name, path):

@@ -1,3 +1,4 @@
+import logging
 import re
 import uuid
 
@@ -9,6 +10,8 @@ from core.infra.database.tables import User
 
 from .errors import InvalidPasswordError, InvalidUsernameError, UsernameTakenError
 from .passwords import hash_password
+
+logger = logging.getLogger(__name__)
 
 USERNAME_PATTERN = re.compile(r"[a-z0-9_.-]{3,32}")
 PASSWORD_MIN_LENGTH = 8
@@ -61,6 +64,7 @@ async def create_user(session: AsyncSession, username: str, password: str) -> Us
     except IntegrityError as exc:
         await session.rollback()
         raise UsernameTakenError(f"Username {username!r} is already taken.") from exc
+    logger.info("Created user %s (username=%s)", user.id, username)
     return user
 
 
@@ -74,6 +78,7 @@ async def get_user(session: AsyncSession, user_id: uuid.UUID) -> User | None:
     Returns:
         The user, or None if it doesn't exist.
     """
+    logger.debug("Getting user %s", user_id)
     return await session.get(User, user_id)
 
 
@@ -87,6 +92,7 @@ async def get_user_by_username(session: AsyncSession, username: str) -> User | N
     Returns:
         The user, or None if it doesn't exist.
     """
+    logger.debug("Getting user by username %r", username)
     return await session.scalar(
         select(User).where(User.username == normalize_username(username))
     )

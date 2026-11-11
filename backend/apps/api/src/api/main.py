@@ -7,6 +7,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from core.infra.azure import open_azure_infra
 from core.infra.database import DatabaseSessionManager
+from core.logs import configure_logging
 
 from .routers import auth, misc, users, workspaces
 from .settings import Settings, get_settings
@@ -21,21 +22,24 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     Returns:
         The configured app with CORS set up and every router included. A database
-        session manager for ``settings.database_url`` lives on ``app.state.db``, and
-        the Azure clients for ``settings.azure`` on ``app.state.azure``, while the
-        app runs. The OpenAPI schema and docs are served only when
-        ``settings.debug`` is true.
+        session manager for ``settings.DATABASE_URL`` lives on ``app.state.db``, and
+        the Azure clients for ``settings.AZURE`` on ``app.state.azure``, while the
+        app runs. Logging is configured from ``settings.LOG_LEVEL``. The OpenAPI
+        schema and docs are served only when ``settings.DEBUG`` is true.
     """
     settings = settings or get_settings()
-    debug = settings.debug
+    # Here rather than in main(): with reload on, uvicorn serves the app from a
+    # child process that only imports this module.
+    configure_logging(settings.LOG_LEVEL)
+    debug = settings.DEBUG
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
         async with (
             DatabaseSessionManager.from_url(
-                settings.database_url, pool_pre_ping=True
+                settings.DATABASE_URL, pool_pre_ping=True
             ) as db,
-            open_azure_infra(settings.azure) as azure,
+            open_azure_infra(settings.AZURE) as azure,
         ):
             app.state.db = db
             app.state.azure = azure
@@ -62,7 +66,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=settings.cors_origins,
+        allow_origins=settings.CORS_ORIGINS,
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
@@ -80,5 +84,5 @@ app = create_app()
 def main() -> None:
     settings = get_settings()
     uvicorn.run(
-        "api.main:app", host=settings.host, port=settings.port, reload=settings.debug
+        "api.main:app", host=settings.HOST, port=settings.PORT, reload=settings.DEBUG
     )

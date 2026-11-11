@@ -16,7 +16,7 @@ config = context.config
 # The URL comes from DATABASE_URL (env var or packages/core/.env), not alembic.ini.
 # "%" is escaped because Alembic's config interpolates it.
 config.set_main_option(
-    "sqlalchemy.url", get_core_settings().database_url.replace("%", "%%")
+    "sqlalchemy.url", get_core_settings().DATABASE_URL.replace("%", "%%")
 )
 
 # Interpret the config file for Python logging.
