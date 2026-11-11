@@ -4,6 +4,7 @@ from typing import Annotated
 from fastapi import Depends, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from core.infra.azure import AzureInfra
 from core.infra.database import DatabaseSessionManager
 
 
@@ -37,3 +38,18 @@ async def get_session(
 
 
 SessionDep = Annotated[AsyncSession, Depends(get_session)]
+
+
+def get_azure(request: Request) -> AzureInfra:
+    """Return the app's Azure clients, opened in the app lifespan.
+
+    Args:
+        request: Incoming request, used to reach ``app.state``.
+
+    Returns:
+        The process-wide ``AzureInfra``.
+    """
+    return request.app.state.azure
+
+
+AzureDep = Annotated[AzureInfra, Depends(get_azure)]

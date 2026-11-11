@@ -37,3 +37,18 @@ class SandboxSpec:
     memory: str = "8192Mi"
     mount_path: str = "/workspace"
     auto_suspend_seconds: int = 7 * 24 * 3600
+
+
+@dataclass(frozen=True)
+class ExecResult:
+    """The outcome of a shell command run in a sandbox.
+
+    Attributes:
+        exit_code: Exit status of the command.
+        stdout: Everything the command wrote to standard output.
+        stderr: Everything the command wrote to standard error.
+    """
+
+    exit_code: int
+    stdout: str
+    stderr: str

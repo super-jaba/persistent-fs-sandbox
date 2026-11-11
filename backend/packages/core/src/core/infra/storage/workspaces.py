@@ -97,25 +97,27 @@ class WorkspaceBlobStore:
 
         Returns:
             Folders and files directly under ``prefix``, in the order Blob returns
-            them, with paths relative to ``prefix``.
+            them, with paths relative to ``prefix``. Folder marker blobs, which a
+            sandbox writes on ``mkdir``, are listed as folders, once each.
         """
         if prefix and not prefix.endswith("/"):
             prefix += "/"
         client = self._blobs.get_container_client(container)
         entries: list[BlobEntry] = []
+        folders: set[str] = set()
         async for item in client.walk_blobs(
-            name_starts_with=prefix or None, delimiter="/"
+            name_starts_with=prefix or None, delimiter="/", include=["metadata"]
         ):
             name = item.name.removeprefix(prefix)
-            if isinstance(item, BlobPrefix):
-                entries.append(
-                    BlobEntry(
-                        path=name.rstrip("/"),
-                        kind="folder",
-                        size=None,
-                        modified_at=None,
+            if isinstance(item, BlobPrefix) or _is_folder_marker(item):
+                # A folder with files has both a marker and a prefix; an empty one
+                # has only the marker.
+                name = name.rstrip("/")
+                if name not in folders:
+                    folders.add(name)
+                    entries.append(
+                        BlobEntry(path=name, kind="folder", size=None, modified_at=None)
                     )
-                )
             elif isinstance(item, BlobProperties):
                 entries.append(
                     BlobEntry(
@@ -198,3 +200,15 @@ class WorkspaceBlobStore:
                     else now + KEY_LIFETIME
                 )
             return self._key, self._key_expiry
+
+
+def _is_folder_marker(item: object) -> bool:
+    # The sandbox volume (blobfuse) creates a directory as an empty blob with
+    # metadata hdi_isfolder=true.
+    if not isinstance(item, BlobProperties):
+        return False
+    metadata = item.metadata or {}
+    return any(
+        key.lower() == "hdi_isfolder" and value.lower() == "true"
+        for key, value in metadata.items()
+    )

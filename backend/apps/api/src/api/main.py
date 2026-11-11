@@ -5,9 +5,10 @@ import uvicorn
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from core.infra.azure import open_azure_infra
 from core.infra.database import DatabaseSessionManager
 
-from .routers import auth, misc, users
+from .routers import auth, misc, users, workspaces
 from .settings import Settings, get_settings
 
 
@@ -20,8 +21,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     Returns:
         The configured app with CORS set up and every router included. A database
-        session manager for ``settings.database_url`` lives on ``app.state.db`` while
-        the app runs. The OpenAPI schema and docs are served only when
+        session manager for ``settings.database_url`` lives on ``app.state.db``, and
+        the Azure clients for ``settings.azure`` on ``app.state.azure``, while the
+        app runs. The OpenAPI schema and docs are served only when
         ``settings.debug`` is true.
     """
     settings = settings or get_settings()
@@ -29,10 +31,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-        async with DatabaseSessionManager.from_url(
-            settings.database_url, pool_pre_ping=True
-        ) as db:
+        async with (
+            DatabaseSessionManager.from_url(
+                settings.database_url, pool_pre_ping=True
+            ) as db,
+            open_azure_infra(settings.azure) as azure,
+        ):
             app.state.db = db
+            app.state.azure = azure
             yield
 
     app = FastAPI(
@@ -46,6 +52,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             {"name": "misc", "description": "Service status."},
             {"name": "auth", "description": "Create accounts and get access tokens."},
             {"name": "users", "description": "User accounts."},
+            {"name": "workspaces", "description": "Workspaces and their files."},
         ],
         debug=debug,
         lifespan=lifespan,
@@ -63,6 +70,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(misc.router)
     app.include_router(auth.router)
     app.include_router(users.router)
+    app.include_router(workspaces.router)
     return app
 
 

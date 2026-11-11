@@ -11,7 +11,7 @@ from azure.core.exceptions import HttpResponseError, ResourceNotFoundError
 
 from core.infra.errors import SandboxStartError, VolumeInUseError
 
-from .models import SandboxRef, SandboxSpec
+from .models import ExecResult, SandboxRef, SandboxSpec
 
 # A sandbox with a BYO volume is normally Running in about 2.5 s.
 START_TIMEOUT_SECONDS = 300
@@ -42,8 +42,9 @@ class AzureSandboxes:
                 ref = await infra.sandboxes.create_sandbox(
                     volume_name="ws-7f3a", labels={"workspace": "7f3a"}
                 )
-            elif ref.state != "Running":
-                ref = await infra.sandboxes.wait_until_running(ref.id)
+            else:
+                ref = await infra.sandboxes.ensure_running(ref.id)
+            result = await infra.sandboxes.exec(ref.id, "ls -la /workspace")
     """
 
     def __init__(
@@ -185,8 +186,12 @@ class AzureSandboxes:
             raise SandboxStartError(str(exc)) from exc
         return _to_ref(sandbox)
 
-    async def wait_until_running(self, sandbox_id: str) -> SandboxRef:
-        """Wait for a sandbox found in Creating (or Resuming) to become Running.
+    async def ensure_running(self, sandbox_id: str) -> SandboxRef:
+        """Bring a found sandbox to Running, resuming it if it is stopped.
+
+        A sandbox that is Creating or Resuming is waited for; one that is Stopped
+        or Suspended (e.g. by the auto-suspend timeout) is resumed first. A Running
+        sandbox costs one GET.
 
         Args:
             sandbox_id: Sandbox ID.
@@ -195,16 +200,44 @@ class AzureSandboxes:
             The Running sandbox.
 
         Raises:
-            SandboxStartError: If the sandbox fails or isn't Running in time.
+            SandboxStartError: If the sandbox is Failed, Deleting or administratively
+                disabled, or isn't Running in time.
         """
         sandbox_client = self._client.get_sandbox_client(sandbox_id)
         try:
-            sandbox = await sandbox_client.wait_for_running(
-                timeout=START_TIMEOUT_SECONDS
-            )
+            sandbox = await sandbox_client.get()
+            state = (sandbox.state or "").lower()
+            if state in ("creating", "resuming"):
+                sandbox = await sandbox_client.wait_for_running(
+                    timeout=START_TIMEOUT_SECONDS
+                )
+            elif state != "running":
+                # Resumes Stopped/Suspended; raises RuntimeError if disabled or
+                # terminal.
+                await sandbox_client.ensure_running(timeout=START_TIMEOUT_SECONDS)
+                sandbox = await sandbox_client.get()
         except (TimeoutError, RuntimeError) as exc:
             raise SandboxStartError(str(exc)) from exc
         return _to_ref(sandbox)
+
+    async def exec(self, sandbox_id: str, command: str) -> ExecResult:
+        """Run a shell command in a Running sandbox and wait for it to finish.
+
+        Never interpolate untrusted input into ``command``; quote arguments with
+        ``shlex.quote``.
+
+        Args:
+            sandbox_id: Sandbox ID.
+            command: Shell command line, run from the sandbox's default directory.
+
+        Returns:
+            The command's exit code and output.
+        """
+        sandbox_client = self._client.get_sandbox_client(sandbox_id)
+        result = await sandbox_client.exec(command)
+        return ExecResult(
+            exit_code=result.exit_code, stdout=result.stdout, stderr=result.stderr
+        )
 
     async def delete_sandbox(self, sandbox_id: str) -> None:
         """Delete a sandbox and wait until it is gone; a missing sandbox is fine.
