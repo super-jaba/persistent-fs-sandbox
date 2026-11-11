@@ -21,50 +21,47 @@ DOWNLOAD_URL_TTL = timedelta(minutes=5)
 async def create_workspace(
     session: AsyncSession, infra: AzureInfra, *, owner_id: uuid.UUID
 ) -> Workspace:
-    """Create a workspace with its storage and a Running sandbox mounting it.
+    """Create a workspace with its blob container and sandbox volume.
 
-    The row is committed before provisioning, so if provisioning fails the next
-    ``provision_workspace`` call can finish it.
+    No sandbox is created: each turn gets its own. The row is committed before the
+    storage is created, so if that fails the next ``ensure_workspace_storage`` call
+    can finish it.
 
     Args:
         session: Session to write with. It is committed.
-        infra: Azure clients to provision with.
+        infra: Azure clients to create the storage with.
         owner_id: Id of the user who will own the workspace.
 
     Returns:
-        The workspace, with ``sandbox_id`` set.
-
-    Raises:
-        SandboxStartError: If the sandbox doesn't reach Running.
+        The workspace.
     """
     workspace = Workspace(owner_id=owner_id)
     session.add(workspace)
     await session.commit()
     logger.info("Created workspace %s for user %s", workspace.id, owner_id)
-    return await provision_workspace(session, infra, workspace_id=workspace.id)
+    return await ensure_workspace_storage(session, infra, workspace_id=workspace.id)
 
 
-async def provision_workspace(
+async def ensure_workspace_storage(
     session: AsyncSession, infra: AzureInfra, *, workspace_id: uuid.UUID
 ) -> Workspace:
-    """Make sure a workspace has its container, volume and a Running sandbox.
+    """Make sure a workspace has its blob container and sandbox volume.
 
     Idempotent: safe to call any number of times, concurrently, and after a crash.
-    Concurrent calls for one workspace are serialised by a row lock, held for the
-    Azure calls (about 2.5 s on create, one GET otherwise).
+    Calls for one workspace are serialised by a row lock held for the Azure calls,
+    so ``delete_workspace`` can't remove the storage while it is being created.
 
     Args:
         session: Session to write with. It is committed on success.
-        infra: Azure clients to provision with.
+        infra: Azure clients to create the storage with.
         workspace_id: Id of the workspace.
 
     Returns:
-        The workspace, with ``sandbox_id`` set to its Running sandbox.
+        The workspace.
 
     Raises:
         WorkspaceNotFoundError: If the workspace doesn't exist or is being or has
             been deleted.
-        SandboxStartError: If the sandbox doesn't reach Running.
     """
     # populate_existing: a copy already in the session must not skip the lock.
     workspace = await session.get(
@@ -72,31 +69,17 @@ async def provision_workspace(
     )
     if workspace is None or workspace.status != WorkspaceStatus.ACTIVE:
         raise WorkspaceNotFoundError(f"Workspace {workspace_id} not found.")
-    logger.info("Provisioning workspace %s", workspace_id)
+    logger.info("Ensuring storage of workspace %s", workspace_id)
 
-    sandboxes = infra.sandboxes
-    ref = await sandboxes.find_sandbox(
-        sandbox_id=workspace.sandbox_id, labels=workspace.sandbox_labels
+    name = workspace.storage_name
+    await infra.blobs.ensure_container(name)
+    await infra.sandboxes.ensure_volume(
+        name, container_resource_id=infra.blobs.container_resource_id(name)
     )
-    if ref is not None:
-        # Azure refuses to delete a volume a sandbox references, so a found
-        # sandbox means its container and volume exist.
-        logger.info("Workspace %s: reusing sandbox %s", workspace_id, ref.id)
-        ref = await sandboxes.ensure_running(ref.id)
-    else:
-        logger.info("Workspace %s: creating storage and sandbox", workspace_id)
-        name = workspace.storage_name
-        await infra.blobs.ensure_container(name)
-        await sandboxes.ensure_volume(
-            name, container_resource_id=infra.blobs.container_resource_id(name)
-        )
-        ref = await sandboxes.create_sandbox(
-            volume_name=name, labels=workspace.sandbox_labels
-        )
 
-    workspace.sandbox_id = ref.id
+    # Nothing changed on the row; committing releases the lock.
     await session.commit()
-    logger.info("Workspace %s is ready (sandbox=%s)", workspace_id, ref.id)
+    logger.info("Workspace %s storage is ready", workspace_id)
     return workspace
 
 
@@ -106,10 +89,10 @@ async def delete_workspace(
     """Delete a workspace: its sandboxes, volume and files.
 
     The workspace is marked ``deleting`` and committed first, so users stop seeing
-    it at once and ``provision_workspace`` refuses it. Then the cloud resources go,
-    and it ends as ``deleted``; the row is kept. A call that fails part-way leaves
-    it ``deleting``, and calling again finishes the job. The files are deleted for
-    good.
+    it at once and ``ensure_workspace_storage`` refuses it. Then the cloud resources
+    go, and it ends as ``deleted``; the row is kept. A call that fails part-way
+    leaves it ``deleting``, and calling again finishes the job. The files are
+    deleted for good.
 
     Args:
         session: Session to write with. It is committed.
@@ -121,8 +104,8 @@ async def delete_workspace(
             deleted.
         TimeoutError: If a sandbox or the volume still exists after the wait.
     """
-    # The UPDATE waits out a provision_workspace holding the row, so a sandbox it
-    # is creating is committed before the listing below can miss it.
+    # The UPDATE waits out an ensure_workspace_storage holding the row, so storage
+    # it is creating can't appear after the deletes below.
     workspace = await session.scalar(
         update(Workspace)
         .where(
@@ -142,8 +125,6 @@ async def delete_workspace(
     # Every sandbox, dead ones included: any of them blocks deleting the volume.
     refs = await sandboxes.list_sandboxes(labels=workspace.sandbox_labels)
     ids = {ref.id for ref in refs}
-    if workspace.sandbox_id is not None:
-        ids.add(workspace.sandbox_id)
     logger.info("Workspace %s: deleting %d sandbox(es)", workspace_id, len(ids))
     for sandbox_id in ids:
         await sandboxes.delete_sandbox(sandbox_id)
@@ -153,7 +134,6 @@ async def delete_workspace(
     await infra.blobs.delete_container(workspace.storage_name)
 
     workspace.status = WorkspaceStatus.DELETED
-    workspace.sandbox_id = None
     await session.commit()
     logger.info("Deleted workspace %s", workspace_id)
 

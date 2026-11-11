@@ -1,4 +1,4 @@
-"""Workspaces: provisioning, deletion, and their owners' files."""
+"""Workspaces: storage, deletion, and their owners' files."""
 
 from .actions import (
     DOWNLOAD_URL_TTL,
@@ -7,9 +7,9 @@ from .actions import (
     create_upload_url,
     create_workspace,
     delete_workspace,
+    ensure_workspace_storage,
     get_workspace,
     list_files,
-    provision_workspace,
 )
 from .errors import (
     InvalidWorkspacePathError,
@@ -28,9 +28,9 @@ __all__ = [
     "create_upload_url",
     "create_workspace",
     "delete_workspace",
+    "ensure_workspace_storage",
     "get_workspace",
     "list_files",
     "normalize_dir_path",
     "normalize_file_path",
-    "provision_workspace",
 ]

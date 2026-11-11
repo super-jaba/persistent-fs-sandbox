@@ -8,7 +8,7 @@ from azure.identity.aio import DefaultAzureCredential
 from azure.storage.blob.aio import BlobServiceClient
 
 from core.infra.sandboxes import AzureSandboxes, SandboxSpec
-from core.infra.storage import WorkspaceBlobStore
+from core.infra.storage import TranscriptBlobStore, WorkspaceBlobStore
 
 from .config import AzureConfig
 
@@ -19,10 +19,12 @@ class AzureInfra:
 
     Attributes:
         blobs: Workspace containers, listings and signed links.
+        transcripts: Transcript entries too large to keep in Postgres.
         sandboxes: Sandboxes and the volumes they mount.
     """
 
     blobs: WorkspaceBlobStore
+    transcripts: TranscriptBlobStore
     sandboxes: AzureSandboxes
 
 
@@ -65,6 +67,9 @@ async def open_azure_infra(config: AzureConfig) -> AsyncGenerator[AzureInfra]:
         yield AzureInfra(
             blobs=WorkspaceBlobStore(
                 blobs, storage_account_id=config.STORAGE_ACCOUNT_ID
+            ),
+            transcripts=TranscriptBlobStore(
+                blobs, container=config.TRANSCRIPTS_CONTAINER
             ),
             sandboxes=AzureSandboxes(
                 sandbox_group,
