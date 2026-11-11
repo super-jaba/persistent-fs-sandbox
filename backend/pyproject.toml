@@ -3,6 +3,7 @@ name = "backend"
 version = "0.1.0"
 requires-python = ">=3.14"
 dependencies = [
+    "agent-protocol",
     "alembic>=1.16",
     "api",
     "core",
@@ -12,6 +13,7 @@ dependencies = [
 members = ["packages/*", "apps/*"]
 
 [tool.uv.sources]
+agent-protocol = { workspace = true }
 api = { workspace = true }
 core = { workspace = true }
 
@@ -21,8 +23,13 @@ venv = ".venv"
 
 [dependency-groups]
 dev = [
+    "pytest>=9.2.0",
     "ruff>=0.17.4",
 ]
+
+[tool.pytest.ini_options]
+# Test files in different members may share a name.
+addopts = ["--import-mode=importlib"]
 
 [tool.ruff]
 target-version = "py314"
@@ -37,4 +44,4 @@ section-order = ["future", "standard-library", "third-party", "cross-workspace",
 known-third-party = ["alembic"]
 
 [tool.ruff.lint.isort.sections]
-cross-workspace = ["core"]
+cross-workspace = ["agent_protocol", "core"]
