@@ -12,7 +12,7 @@ Bicep for the agent platform on the Structured take-home subscription.
 | Layer | Resource group | Resources | Region |
 |---|---|---|---|
 | shared | `slot-h-rg1` | User-assigned identity `id-agents-sandbox-h` (sandbox volume mounts) | eastus |
-| data | `slot-h-rg4` | Storage account `stagentswsh<suffix>` for workspace files: soft delete and versioning, CORS for signed links, Storage Blob Data Contributor for the sandbox identity and `developerPrincipalIds` | eastus2 |
+| data | `slot-h-rg4` | Storage account `stagentswsh<suffix>` for workspace files: soft delete and versioning, CORS for signed links, Storage Blob Data Contributor for the sandbox identity and `developerPrincipalIds`; shared-key access off (use `--auth-mode login` with `az storage`) | eastus2 |
 | compute | `slot-h-rg3` | ACA sandbox group `sbg-agents-h`, with the sandbox identity attached | eastus2 |
 
 `rg1` also hosts the deployment record (`main.bicep` is deployed there).
@@ -65,6 +65,4 @@ The assignment budgets 6 GB per active session, with no container above 8 GB.
   design settles where the Claude Agent SDK runs (inside the sandbox or not).
 - VNet connection: add with ACR / private networking. The VNet subnet cannot
   be changed once set.
-- Turn off shared-key access on the workspace storage account once identity
-  access is confirmed for the API and sandboxes.
 - Add the API's managed identity to `sandboxDataOwnerPrincipalIds` once it exists.

@@ -41,8 +41,10 @@ resource account 'Microsoft.Storage/storageAccounts@2025-06-01' = {
     minimumTlsVersion: 'TLS1_2'
     allowBlobPublicAccess: false
     supportsHttpsTrafficOnly: true
-    // TODO: set to false once identity access is confirmed for the API and sandboxes.
-    allowSharedKeyAccess: true
+    // Entra ID only: the API, sandboxes and signed links (user delegation SAS)
+    // never use the account key.
+    allowSharedKeyAccess: false
+    defaultToOAuthAuthentication: true
   }
 }
 
