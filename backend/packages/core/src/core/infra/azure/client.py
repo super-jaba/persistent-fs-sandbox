@@ -1,4 +1,4 @@
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 
@@ -27,7 +27,7 @@ class AzureInfra:
 
 
 @asynccontextmanager
-async def open_azure_infra(config: AzureConfig) -> AsyncIterator[AzureInfra]:
+async def open_azure_infra(config: AzureConfig) -> AsyncGenerator[AzureInfra]:
     """Open the Azure clients and close them when the block exits.
 
     Uses one ``DefaultAzureCredential`` for both clients. Locally it resolves to
@@ -44,7 +44,7 @@ async def open_azure_infra(config: AzureConfig) -> AsyncIterator[AzureInfra]:
     Example::
 
         @asynccontextmanager
-        async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
             async with open_azure_infra(settings.azure) as infra:
                 app.state.azure = infra
                 yield

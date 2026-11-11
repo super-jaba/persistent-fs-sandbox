@@ -1,4 +1,4 @@
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
 import uvicorn
@@ -30,7 +30,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     debug = settings.debug
 
     @asynccontextmanager
-    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
         async with (
             DatabaseSessionManager.from_url(
                 settings.database_url, pool_pre_ping=True
