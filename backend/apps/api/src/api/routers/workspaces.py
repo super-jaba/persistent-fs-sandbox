@@ -1,4 +1,3 @@
-import time
 import uuid
 from datetime import datetime
 from typing import Literal
@@ -6,7 +5,6 @@ from typing import Literal
 from fastapi import APIRouter, HTTPException, status
 from pydantic import BaseModel, Field
 
-from core.infra.errors import SandboxStartError
 from core.infra.storage import SignedUrl
 from core.workspaces import (
     InvalidWorkspacePathError,
@@ -14,7 +12,6 @@ from core.workspaces import (
     WorkspaceNotFoundError,
     create_download_url,
     create_upload_url,
-    create_workspace,
     list_files,
 )
 
@@ -56,28 +53,6 @@ _PATH_DESCRIPTION = (
     "characters; `.` and `..` segments, `\\` and control characters are not "
     "allowed."
 )
-
-
-class CreatedWorkspaceResponse(BaseModel):
-    """A newly created workspace, ready to use."""
-
-    id: uuid.UUID = Field(
-        description="Unique identifier of the workspace.",
-        examples=["0f8fad5b-d9cb-469f-a165-70867728950e"],
-    )
-    sandbox_id: str | None = Field(
-        description="Identifier of the workspace's sandbox.",
-        examples=["sbx-3c1d2e4f"],
-    )
-    created_at: datetime = Field(
-        description="When the workspace was created, as an ISO 8601 timestamp with "
-        "a UTC offset.",
-        examples=["2026-11-10T17:08:00Z"],
-    )
-    provision_ms: int = Field(
-        description="How long creating the workspace took, in milliseconds.",
-        examples=[2500],
-    )
 
 
 class FileEntryResponse(BaseModel):
@@ -137,10 +112,6 @@ def _http(exc: Exception) -> HTTPException:
             return HTTPException(status.HTTP_404_NOT_FOUND, str(exc))
         case InvalidWorkspacePathError():
             return HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc))
-        case SandboxStartError():
-            return HTTPException(
-                status.HTTP_503_SERVICE_UNAVAILABLE, "Sandbox did not start; try again"
-            )
     raise TypeError(f"No status for {type(exc).__name__}") from exc
 
 
@@ -150,46 +121,6 @@ def _signed_url_response(link: SignedUrl) -> SignedUrlResponse:
         method=link.method,
         headers=link.headers,
         expires_at=link.expires_at,
-    )
-
-
-# Temporary: times provisioning until creation moves to POST /messages and a
-# background job, then this route is deleted.
-@router.post(
-    "",
-    status_code=status.HTTP_201_CREATED,
-    deprecated=True,
-    summary="Create a workspace (temporary, for timing)",
-    response_description="The workspace was created and is ready to use.",
-    responses={
-        status.HTTP_401_UNAUTHORIZED: _UNAUTHORIZED,
-        status.HTTP_503_SERVICE_UNAVAILABLE: error_response(
-            "The workspace was created but could not be made ready. Retry later.",
-            examples={"Not ready": "Sandbox did not start; try again"},
-        ),
-    },
-)
-async def create_workspace_route(
-    user: CurrentUser, session: SessionDep, azure: AzureDep
-) -> CreatedWorkspaceResponse:
-    """Create a workspace owned by the current user and wait until it is ready.
-
-    Takes a few seconds. This endpoint is temporary and will be removed:
-    workspaces will be created automatically.
-
-    Requires an access token, sent as `Authorization: Bearer <access_token>`.
-    """
-    started = time.perf_counter()
-    try:
-        workspace = await create_workspace(session, azure, owner_id=user.id)
-    except SandboxStartError as exc:
-        raise _http(exc) from exc
-    provision_ms = int((time.perf_counter() - started) * 1000)
-    return CreatedWorkspaceResponse(
-        id=workspace.id,
-        sandbox_id=workspace.sandbox_id,
-        created_at=workspace.created_at,
-        provision_ms=provision_ms,
     )
 
 
