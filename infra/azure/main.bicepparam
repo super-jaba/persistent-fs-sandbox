@@ -6,7 +6,7 @@ param slot = 'h'
 
 // Region limits from Structured's sandbox handout:
 //   ACA Sandboxes -> eastus2 only; everything else eastus.
-//   Workspace storage sits next to the sandboxes that mount it.
+//   Workspace storage sits next to the sandboxes that mount it; Redis next to both.
 param sharedLocation = 'eastus'
 param storageLocation = 'eastus2'
 param sandboxLocation = 'eastus2'
@@ -29,3 +29,12 @@ param sandboxSettings = {
 }
 
 param sandboxDataOwnerPrincipalIds = []
+
+// Live turn events only (not durable). B0 is 1 GB; without HA it costs about
+// $12/month (eastus2, pay-as-you-go). HA can be turned on later, never off.
+param redisSettings = {
+  sku: 'Balanced_B0'
+  highAvailability: 'Disabled'
+}
+
+param redisDataPrincipalIds = []

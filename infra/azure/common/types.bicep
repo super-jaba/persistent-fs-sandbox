@@ -16,3 +16,13 @@ type sandboxGroupSettings = {
   @description('Default sandbox timeout in seconds.')
   timeoutSeconds: int
 }
+
+@export()
+@description('Size and availability of the Azure Managed Redis cluster that holds live turn events.')
+type redisClusterSettings = {
+  @description('SKU, e.g. "Balanced_B0" (1 GB, the smallest). Azure Managed Redis cannot scale down.')
+  sku: string
+
+  @description('Replicate across two nodes. Can be turned on later but never off again.')
+  highAvailability: 'Enabled' | 'Disabled'
+}

@@ -65,7 +65,7 @@ migration-head:
 	$(ALEMBIC) heads --verbose
 
 # --- Local infra (see infra/local/README.md) --------------------------------
-# Local-only services (Postgres); credentials match the backend .env.example files.
+# Local-only services (Postgres, Redis); credentials match the backend .env.example files.
 LOCAL_COMPOSE := docker compose -f infra/local/compose.yaml
 
 .PHONY: infra-local-up infra-local-down infra-local-reset infra-local-logs
@@ -116,7 +116,7 @@ infra-whatif: infra-lint
 infra-deploy: infra-lint
 	az deployment group create $(INFRA_ARGS) --confirm-with-what-if
 
-# Prints the deployment outputs the API needs, as lines for backend/apps/api/.env.
+# Prints the deployment outputs the API needs (API_AZURE__*, API_REDIS_URL), as lines for backend/apps/api/.env.
 infra-outputs:
 	@az deployment group show --resource-group $(INFRA_RG) --name $(INFRA_DEPLOYMENT) \
 		--query properties.outputs -o json \

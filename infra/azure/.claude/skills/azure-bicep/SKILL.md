@@ -55,6 +55,9 @@ Read `main.bicep` for what actually exists today; this table is the intended spl
    Add the GUID to `common/roles.bicep` when first used. Anything else fails with AuthorizationFailed.
 6. **Each layer takes its own `location` param.** Region limits:
    sandboxes eastus2, Postgres centralus, Cosmos eastus2, everything else eastus.
+   Exceptions we chose: workspace storage and Redis sit in eastus2 next to the sandboxes.
+   Redis is Azure Managed Redis (`Microsoft.Cache/redisEnterprise`); Azure Cache for
+   Redis is retiring and closed to new customers.
 7. **Tags:** `main.bicep` sets `project`, `slot`, `managedBy`; each layer adds `layer`.
 8. **Inline first.** Keep a resource inline in its layer. Move it to `modules/` only when it
    has real configuration or is used twice.
