@@ -2,7 +2,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-from pydantic import SecretStr, field_validator
+from pydantic import Field, HttpUrl, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from core.infra.azure import AzureConfig
@@ -39,6 +39,14 @@ class Settings(BaseSettings):
             ``X-Sandbox-Auth`` header. In Azure the sandbox egress proxy adds it
             from the sandbox group secret ``sandbox-auth``, which must hold the same
             value.
+        INTERNAL_BASE_URL: The API's public URL, which turn sandboxes call the
+            ``/internal`` routes on (sandboxes can't reach internal-only ingress).
+            Its host is the only API host the sandbox egress policy allows. None:
+            turns can't be launched, and every message fails.
+        TURN_TIMEOUT_S: Wall-clock limit of a turn, in seconds. Keep it well below
+            the sandbox group's ``defaultTimeoutSeconds`` (3600).
+        TURN_MAX_TURNS: Most agent loop iterations in one turn.
+        LAUNCH_CONCURRENCY: Most turn launches one API process runs at once.
         AZURE: Workspace storage and sandbox group, from ``API_AZURE__``-prefixed
             env vars (e.g. ``API_AZURE__STORAGE_ACCOUNT``). ``make infra-outputs``
             prints them.
@@ -61,6 +69,10 @@ class Settings(BaseSettings):
     JWT_SECRET: SecretStr
     JWT_TTL_MINUTES: int = 60
     SANDBOX_AUTH_SECRET: SecretStr
+    INTERNAL_BASE_URL: HttpUrl | None = None
+    TURN_TIMEOUT_S: int = Field(default=1800, gt=0)
+    TURN_MAX_TURNS: int = Field(default=100, gt=0)
+    LAUNCH_CONCURRENCY: int = Field(default=20, gt=0)
     AZURE: AzureConfig
 
     @field_validator("LOG_LEVEL", mode="before")

@@ -39,7 +39,7 @@ from core.conversations import (
 from core.infra.database.tables import TurnStatus, TurnStopReason
 
 from api.auth.sandbox import TurnToken, require_sandbox_auth
-from api.dependencies import AzureDep, SessionDep
+from api.dependencies import AzureDep, LauncherDep, SessionDep
 
 router = APIRouter(
     tags=["internal"],
@@ -110,11 +110,15 @@ async def save_turn_entries(
 
 @router.post(TURN_COMPLETE, status_code=status.HTTP_204_NO_CONTENT)
 async def complete_turn_route(
-    turn_id: uuid.UUID, result: TurnResult, token: TurnToken, session: SessionDep
+    turn_id: uuid.UUID,
+    result: TurnResult,
+    token: TurnToken,
+    session: SessionDep,
+    launcher: LauncherDep,
 ) -> None:
-    """Record the result the runner reports and finish the turn."""
+    """Record the result the runner reports, finish the turn, delete its sandbox."""
     try:
-        await complete_turn(
+        turn = await complete_turn(
             session,
             turn_id=turn_id,
             token=token,
@@ -129,8 +133,9 @@ async def complete_turn_route(
         )
     except (InvalidSessionIdError, InvalidTurnTokenError, TurnNotActiveError) as exc:
         raise _http(exc) from exc
-    # TODO: release the turn's sandbox and publish a turn_status event once the
-    # launcher and streams exist.
+    # The runner exits right after this response; its sandbox goes in the background.
+    launcher.release(turn.id, turn.sandbox_id)
+    # TODO: publish a turn_status event once streams exist.
 
 
 @router.post(TURN_EVENTS, status_code=status.HTTP_204_NO_CONTENT)

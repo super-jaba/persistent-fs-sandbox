@@ -40,8 +40,16 @@ unconfigured). Core actions log writes at INFO and reads at DEBUG.
   and volume created at once, so files can be uploaded before the first message).
   `GET /workspaces` lists a user's workspaces with their `conversation_id`.
 - `POST /conversations/{id}/turns {prompt}` records the message as a `starting`
-  turn (`202`; `409` while another turn is active). Launching it is not wired up
-  yet, so for now the turn stays `starting`.
+  turn (`202`; `409` while another turn is active), then launches it in the
+  background (`api.launcher.TurnLauncher` → `core.conversations.launch_turn`): a new
+  sandbox from `API_AZURE__SANDBOX_DISK_IMAGE_ID` with the workspace mounted and the
+  turn egress policy, `turn.json` on its local disk, and the runner started
+  detached. A failed launch ends the turn as `failed (error)`. When the runner
+  reports the result, the sandbox is deleted in the background.
+- Launching needs `API_INTERNAL_BASE_URL`, the URL sandboxes reach the API on
+  (its public ingress). Turn limits: `API_TURN_TIMEOUT_S` (1800),
+  `API_TURN_MAX_TURNS` (100); `API_LAUNCH_CONCURRENCY` (20) caps launches in flight
+  per process.
 - `GET /conversations/{id}` (with `active_turn`), `GET /turns/{id}` and
   `GET /conversations/{id}/messages?after_seq=&limit=` read state and history.
 

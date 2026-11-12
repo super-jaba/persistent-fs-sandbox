@@ -7,6 +7,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from core.infra.azure import AzureInfra
 from core.infra.database import DatabaseSessionManager
 
+from .launcher import TurnLauncher
+
 
 def get_db(request: Request) -> DatabaseSessionManager:
     """Return the app's database session manager, created in the app lifespan.
@@ -53,3 +55,18 @@ def get_azure(request: Request) -> AzureInfra:
 
 
 AzureDep = Annotated[AzureInfra, Depends(get_azure)]
+
+
+def get_launcher(request: Request) -> TurnLauncher:
+    """Return the app's turn launcher, created in the app lifespan.
+
+    Args:
+        request: Incoming request, used to reach ``app.state``.
+
+    Returns:
+        The process-wide ``TurnLauncher``.
+    """
+    return request.app.state.launcher
+
+
+LauncherDep = Annotated[TurnLauncher, Depends(get_launcher)]
