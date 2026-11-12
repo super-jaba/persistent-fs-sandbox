@@ -2,7 +2,7 @@
 
 import os
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Self
 
@@ -24,6 +24,9 @@ class RunnerConfig:
             ``save_retry_s + request_timeout_s``: a hook that times out is
             skipped, which would silently turn the save point off.
         log_level: Level of the runner's logs on stderr.
+        sandbox_auth: ``X-Sandbox-Auth`` value to send with every API call, for
+            runs outside a sandbox (local dev) only. In a sandbox it stays unset:
+            the egress proxy adds the header, so the runner never holds it.
     """
 
     workspace_dir: Path = Path("/workspace")
@@ -31,6 +34,7 @@ class RunnerConfig:
     request_timeout_s: float = 30.0
     hook_timeout_s: float = 90.0
     log_level: str = "INFO"
+    sandbox_auth: str | None = field(default=None, repr=False)
 
     @classmethod
     def from_env(cls, environ: Mapping[str, str] = os.environ) -> Self:
@@ -60,6 +64,7 @@ class RunnerConfig:
             ),
             hook_timeout_s=float(env.get("hook_timeout_s", defaults.hook_timeout_s)),
             log_level=env.get("log_level", defaults.log_level).upper(),
+            sandbox_auth=env.get("sandbox_auth") or None,
         )
         if config.hook_timeout_s <= config.save_retry_s + config.request_timeout_s:
             raise ValueError(
