@@ -6,6 +6,7 @@ from .actions import (
     check_turn_token,
     complete_turn,
     create_conversation,
+    fail_turn,
     get_active_turn,
     get_conversation,
     get_turn,
@@ -23,9 +24,12 @@ from .errors import (
     InvalidTurnTokenError,
     SessionMismatchError,
     TurnInProgressError,
+    TurnLaunchError,
     TurnNotActiveError,
     TurnNotFoundError,
 )
+from .launch import TurnLaunchConfig, launch_turn, release_turn_sandbox
+from .live import announce_turn_end, announce_turn_running, authorize_turn_events
 from .models import Message
 
 __all__ = [
@@ -39,17 +43,25 @@ __all__ = [
     "Message",
     "SessionMismatchError",
     "TurnInProgressError",
+    "TurnLaunchConfig",
+    "TurnLaunchError",
     "TurnNotActiveError",
     "TurnNotFoundError",
+    "announce_turn_end",
+    "announce_turn_running",
+    "authorize_turn_events",
     "check_turn_token",
     "complete_turn",
     "create_conversation",
+    "fail_turn",
     "get_active_turn",
     "get_conversation",
     "get_turn",
     "ingest_entries",
+    "launch_turn",
     "list_messages",
     "load_entries",
+    "release_turn_sandbox",
     "set_turn_running",
     "start_turn",
 ]

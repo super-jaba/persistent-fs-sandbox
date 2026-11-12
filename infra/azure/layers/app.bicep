@@ -78,6 +78,9 @@ param sandboxLocation string
 @description('Resource ID of the identity the sandbox group mounts volumes with.')
 param sandboxIdentityId string
 
+@description('Disk image id for turn sandboxes; empty uses the public ubuntu image.')
+param sandboxDiskImageId string = ''
+
 @description('Tags applied to every resource in this layer.')
 param tags object
 
@@ -115,6 +118,8 @@ var apiEnv = concat(
     { name: 'API_DATABASE_URL', value: databaseUrl }
     { name: 'API_DATABASE_ENTRA_AUTH', value: 'true' }
     { name: 'API_REDIS_URL', value: 'rediss://${redisHost}:${redisPort}' }
+    // Access keys are off: the identity signs in with Entra tokens.
+    { name: 'API_REDIS_ENTRA_AUTH', value: 'true' }
     // Where sandboxes reach the API (its public ingress, /internal routes).
     { name: 'API_INTERNAL_BASE_URL', value: 'https://${apiAppName}.${environment.properties.defaultDomain}' }
     { name: 'API_AZURE__SUBSCRIPTION_ID', value: subscription().subscriptionId }
@@ -124,6 +129,7 @@ var apiEnv = concat(
     { name: 'API_AZURE__SANDBOX_GROUP', value: sandboxGroupName }
     { name: 'API_AZURE__SANDBOX_REGION', value: sandboxLocation }
     { name: 'API_AZURE__SANDBOX_VOLUME_IDENTITY_ID', value: sandboxIdentityId }
+    { name: 'API_AZURE__SANDBOX_DISK_IMAGE_ID', value: sandboxDiskImageId }
   ],
   secretEnv
 )

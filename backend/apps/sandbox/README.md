@@ -16,6 +16,7 @@ It never imports `core` and holds no secrets. The egress proxy adds the Anthropi
 | `main.py` | Entry point (`runner`): reads settings and spec, runs the turn, sets the exit code |
 | `settings.py` | `Settings`: `RUNNER_`-prefixed env vars (pydantic-settings) |
 | `turn.py` | Orchestration: SDK options, message loop, timeout, final flush, result |
+| `events.py` | `LiveEvents`: stream events mapped to live events, sent in the background |
 | `client.py` | `ApiClient`, the httpx client for the API's `/internal` routes: response policy and retries |
 | `store.py` | `LoadOnlyStore`: SDK `SessionStore` that only loads (resume); `append()` is a no-op |
 | `shipper.py` | `TranscriptShipper`: sends unacknowledged transcript lines, in batches of up to 8 MiB |
@@ -32,6 +33,19 @@ The CLI writes its transcript asynchronously, about 0.1 s behind the hooks, and 
 - After the result message, a final flush waits for the last assistant message, then the runner reports.
 
 If a save fails, the hook denies the tool and returns `continue: false`; the CLI ends the turn and the runner reports `failed (log_unavailable)`. A 409 means the turn is no longer running: the runner stops without reporting.
+
+## Live events
+
+With partial messages on, the SDK yields stream events among the messages.
+`LiveEvents` (`events.py`) maps them to `agent_protocol` events: `text_delta`,
+`tool_start`, `tool_input_delta` (the tool's input as the model writes it; the
+CLI's fine-grained tool streaming is forced on, or a long input can arrive in one
+piece) and `tool_result` (at most 4,000 characters). A sender task posts them
+every 150 ms; a failed POST is retried later, a backlog over 5 MB becomes a `gap`,
+and a 409 or other 4xx stops the sending. It never blocks or fails the turn. At
+the end the runner sends what is left (up to 3 s) before reporting the result, so
+the UI gets the last deltas before the API ends the stream. The runner never
+sends `turn_status`; the API does.
 
 ## Exit codes
 

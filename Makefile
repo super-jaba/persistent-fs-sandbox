@@ -164,6 +164,11 @@ MIGRATE_JOB     ?= job-agents-migrate-h
 # pass it on, so they never roll the app back. Recursive: only queried when used.
 API_IMAGE       ?= $(shell az containerapp show --name $(API_APP) --resource-group $(APP_RG) \
                      --query "properties.template.containers[0].image" -o tsv 2>/dev/null)
+# The disk image turn sandboxes start from, as the API runs it now; same reason.
+SANDBOX_DISK_IMAGE_ID ?= $(shell az containerapp show --name $(API_APP) --resource-group $(APP_RG) \
+                     --query "properties.template.containers[0].env[?name=='API_AZURE__SANDBOX_DISK_IMAGE_ID'].value | [0]" \
+                     -o tsv 2>/dev/null)
+INFRA_IMAGES     = --parameters apiImage='$(API_IMAGE)' sandboxDiskImageId='$(SANDBOX_DISK_IMAGE_ID)'
 
 .PHONY: infra-format infra-format-check infra-lint infra-whatif infra-deploy infra-outputs
 
@@ -182,10 +187,10 @@ infra-lint: infra-format-check
 	az bicep lint --file $(INFRA_DIR)/main.bicep
 
 infra-whatif: infra-lint
-	az deployment group what-if $(INFRA_ARGS) --parameters apiImage='$(API_IMAGE)'
+	az deployment group what-if $(INFRA_ARGS) $(INFRA_IMAGES)
 
 infra-deploy: infra-lint
-	az deployment group create $(INFRA_ARGS) --parameters apiImage='$(API_IMAGE)' --confirm-with-what-if
+	az deployment group create $(INFRA_ARGS) $(INFRA_IMAGES) --confirm-with-what-if
 
 # Prints the deployment outputs the API needs (API_AZURE__*, API_REDIS_URL), as lines for backend/apps/api/.env.
 infra-outputs:
@@ -249,3 +254,28 @@ api-url:
 
 api-logs:
 	az containerapp logs show --name $(API_APP) --resource-group $(APP_RG) --follow
+
+# --- Sandbox image (see "Sandbox image" in infra/azure/README.md) ------------
+# Order for a release: sandbox-image-push -> sandbox-disk-image -> api-deploy with
+# SANDBOX_DISK_IMAGE_ID set to the printed id.
+SANDBOX_TAG       ?= $(shell git rev-parse --short HEAD)
+SANDBOX_NEW_IMAGE  = $(call INFRA_OUTPUT,registryLoginServer)/sandbox:$(SANDBOX_TAG)
+
+.PHONY: sandbox-image-push sandbox-disk-image
+
+# The Dockerfile uses BuildKit cache mounts, which ACR Tasks can't build: local buildx.
+sandbox-image-push:  # build and push <registry>/sandbox:<git sha> (linux/amd64) from a clean backend/ tree
+	@test -z "$$(git status --porcelain -- backend)" || { echo "backend/ has uncommitted changes; commit first so the tag matches the code."; exit 1; }
+	az acr login --name $(call INFRA_OUTPUT,registryName)
+	docker buildx build --platform linux/amd64 -f $(BACKEND_DIR)/apps/sandbox/Dockerfile \
+		-t $(SANDBOX_NEW_IMAGE) --push $(BACKEND_DIR)
+
+# The aca CLI, not the SDK: SDK 0.1.0b4 builds disk images through an older endpoint
+# that can't pull from ACR with the group's identity (RegistryAuthFailed).
+sandbox-disk-image:  # build a disk image from <registry>/sandbox:<SANDBOX_TAG>; prints its id
+	@aca -s "$$(az account show --query id -o tsv)" -g $(call INFRA_OUTPUT,sandboxResourceGroup) \
+		--region $(call INFRA_OUTPUT,sandboxLocation) -o json \
+		sandboxgroup disk create --group $(call INFRA_OUTPUT,sandboxGroupName) \
+		--image $(SANDBOX_NEW_IMAGE) --name sandbox-$(SANDBOX_TAG) \
+		--identity $(call INFRA_OUTPUT,sandboxIdentityId) --wait-timeout 1800 \
+	| python3 -c 'import json, sys; print(json.load(sys.stdin)["id"])'

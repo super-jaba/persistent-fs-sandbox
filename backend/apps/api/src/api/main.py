@@ -5,10 +5,13 @@ import uvicorn
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from core.conversations import TurnLaunchConfig
 from core.infra.azure import open_azure_infra
 from core.infra.database import DatabaseSessionManager
+from core.infra.redis import open_redis
 from core.logs import configure_logging
 
+from .launcher import TurnLauncher
 from .routers import auth, conversations, internal, misc, turns, users, workspaces
 from .settings import Settings, get_settings
 
@@ -23,9 +26,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     Returns:
         The configured app with CORS set up and every router included. A database
         session manager for ``settings.DATABASE_URL`` lives on ``app.state.db``, and
-        the Azure clients for ``settings.AZURE`` on ``app.state.azure``, while the
-        app runs. Logging is configured from ``settings.LOG_LEVEL``. The OpenAPI
-        schema and docs are served only when ``settings.DEBUG`` is true.
+        the Azure clients for ``settings.AZURE`` on ``app.state.azure``, the Redis
+        client on ``app.state.redis`` and the turn launcher on
+        ``app.state.launcher``, while the app runs. Logging is
+        configured from ``settings.LOG_LEVEL``. The OpenAPI schema and docs are
+        served only when ``settings.DEBUG`` is true.
     """
     settings = settings or get_settings()
     # Here rather than in main(): with reload on, uvicorn serves the app from a
@@ -42,10 +47,24 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 pool_pre_ping=True,
             ) as db,
             open_azure_infra(settings.AZURE) as azure,
+            open_redis(
+                settings.REDIS_URL, entra_auth=settings.REDIS_ENTRA_AUTH
+            ) as redis,
         ):
             app.state.db = db
             app.state.azure = azure
-            yield
+            app.state.redis = redis
+            app.state.launcher = TurnLauncher(
+                db,
+                azure,
+                redis,
+                _launch_config(settings),
+                concurrency=settings.LAUNCH_CONCURRENCY,
+            )
+            try:
+                yield
+            finally:
+                await app.state.launcher.aclose()
 
     app = FastAPI(
         title="API",
@@ -86,6 +105,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(turns.router)
     app.include_router(internal.router)
     return app
+
+
+def _launch_config(settings: Settings) -> TurnLaunchConfig | None:
+    if settings.INTERNAL_BASE_URL is None:
+        return None
+    return TurnLaunchConfig(
+        api_base_url=str(settings.INTERNAL_BASE_URL).rstrip("/"),
+        max_turns=settings.TURN_MAX_TURNS,
+        timeout_s=settings.TURN_TIMEOUT_S,
+    )
 
 
 app = create_app()

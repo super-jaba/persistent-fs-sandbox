@@ -1,17 +1,47 @@
+import asyncio
 import uuid
+from collections.abc import AsyncIterator
 from datetime import datetime
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, Header, HTTPException, status
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
+from redis.asyncio import Redis
 
 from core.conversations import TurnNotFoundError, get_turn
+from core.infra.database.tables import FINISHED_TURN_STATUSES, TurnStatus
+from core.streams import read_events, status_batch_json, stream_exists
 
-from api.auth.dependencies import CurrentUser
-from api.dependencies import SessionDep
+from api.auth.dependencies import CurrentUser, StreamingUser
+from api.dependencies import RedisDep, SessionDep, ShortSessionDep
 from api.responses import UNAUTHORIZED_RESPONSE, ValidationErrorResponse, error_response
 
 router = APIRouter(prefix="/turns", tags=["turns"])
+
+# Keep-alive comment interval, and how long one stream connection lasts: under
+# the 240 s request limit of the ingress, so the client reconnects cleanly first.
+_KEEPALIVE_MS = 15_000
+_STREAM_SECONDS = 220
+_RECONNECT_MS = 1000
+
+_NOT_FOUND = error_response(
+    "The turn doesn't exist or belongs to another user's conversation.",
+    examples={"Turn not found": "Turn 0196f7a2-5c1e-7b3a-9d4f-2a6b8c0e1f35 not found."},
+)
+_MALFORMED_ID = error_response(
+    "The turn id is malformed.",
+    model=ValidationErrorResponse,
+    examples={
+        "Malformed id": [
+            {
+                "type": "uuid_parsing",
+                "loc": ["path", "turn_id"],
+                "msg": "Input should be a valid UUID",
+            }
+        ]
+    },
+)
 
 
 class TurnResponse(BaseModel):
@@ -74,25 +104,8 @@ class TurnResponse(BaseModel):
     "its result.",
     responses={
         status.HTTP_401_UNAUTHORIZED: UNAUTHORIZED_RESPONSE,
-        status.HTTP_404_NOT_FOUND: error_response(
-            "The turn doesn't exist or belongs to another user's conversation.",
-            examples={
-                "Turn not found": "Turn 0196f7a2-5c1e-7b3a-9d4f-2a6b8c0e1f35 not found."
-            },
-        ),
-        status.HTTP_422_UNPROCESSABLE_CONTENT: error_response(
-            "The turn id is malformed.",
-            model=ValidationErrorResponse,
-            examples={
-                "Malformed id": [
-                    {
-                        "type": "uuid_parsing",
-                        "loc": ["path", "turn_id"],
-                        "msg": "Input should be a valid UUID",
-                    }
-                ]
-            },
-        ),
+        status.HTTP_404_NOT_FOUND: _NOT_FOUND,
+        status.HTTP_422_UNPROCESSABLE_CONTENT: _MALFORMED_ID,
     },
 )
 async def get_turn_route(
@@ -111,3 +124,120 @@ async def get_turn_route(
     except TurnNotFoundError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
     return TurnResponse.model_validate(turn)
+
+
+_EVENTS_EXAMPLE = (
+    "retry: 1000\n\n"
+    "id: 0-1\nevent: events\n"
+    'data: {"events":[{"seq":0,"type":"turn_status","status":"running"}]}\n\n'
+    "id: 4-0\nevent: events\n"
+    'data: {"events":[{"seq":2,"type":"tool_start","tool_use_id":"toolu_01",'
+    '"name":"Write"},{"seq":3,"type":"tool_input_delta","tool_use_id":"toolu_01",'
+    '"partial_json":"{\\"file_path\\":"}]}\n\n'
+    ": keep-alive\n\n"
+)
+
+
+@router.get(
+    "/{turn_id}/events",
+    summary="Follow a turn live",
+    response_class=StreamingResponse,
+    response_description="A server-sent event stream of the turn's live events.",
+    responses={
+        status.HTTP_200_OK: {
+            "content": {
+                "text/event-stream": {
+                    "schema": {"type": "string"},
+                    "example": _EVENTS_EXAMPLE,
+                }
+            },
+        },
+        status.HTTP_401_UNAUTHORIZED: UNAUTHORIZED_RESPONSE,
+        status.HTTP_404_NOT_FOUND: _NOT_FOUND,
+        status.HTTP_422_UNPROCESSABLE_CONTENT: _MALFORMED_ID,
+    },
+)
+async def stream_turn_events_route(
+    turn_id: uuid.UUID,
+    user: StreamingUser,
+    session: ShortSessionDep,
+    redis: RedisDep,
+    last_event_id: Annotated[
+        str | None,
+        Header(
+            alias="Last-Event-ID",
+            description="Id of the last message received; the stream resumes "
+            "right after it.",
+        ),
+    ] = None,
+) -> StreamingResponse:
+    """Follow a turn of one of the current user's conversations as it happens.
+
+    Returns a [server-sent event](https://html.spec.whatwg.org/multipage/server-sent-events.html)
+    stream. Each message has `event: events`, an `id:`, and `data:` holding
+    `{"events": [...]}`: the turn's live events in order, each with a `type`:
+
+    - `turn_status`: `running` when the agent starts; `completed` or `failed`
+      when the turn ends, after which the stream closes;
+    - `text_delta` (`text`): a piece of the agent's reply as it is written;
+    - `tool_start` (`tool_use_id`, `name`): the agent started a tool call;
+    - `tool_input_delta` (`tool_use_id`, `partial_json`): the next piece of the
+      tool call's input; joined in order, the pieces form its JSON input;
+    - `tool_result` (`tool_use_id`, `content`, `is_error`, `truncated`): the tool's
+      result, shortened when long;
+    - `gap` (`dropped`): some events were skipped; rely on the saved messages.
+
+    Live events are a preview: once the turn has ended, list the conversation's
+    messages for the full, saved history. A stream connection lasts a few
+    minutes; reconnect with the last `id:` received in `Last-Event-ID` to carry
+    on without missing or repeating messages. Lines starting with `:` are
+    keep-alives. For a turn that ended a while ago, the stream holds only its
+    final `turn_status`.
+
+    Requires an access token, sent as `Authorization: Bearer <access_token>`
+    (use a streaming `fetch`, since a browser's `EventSource` can't send it).
+    """
+    try:
+        turn = await get_turn(session, turn_id=turn_id, user_id=user.id)
+    except TurnNotFoundError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+    finished = turn.status if turn.status in FINISHED_TURN_STATUSES else None
+    return StreamingResponse(
+        _sse(redis, turn_id, after=last_event_id, finished=finished),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+async def _sse(
+    redis: Redis, turn_id: uuid.UUID, *, after: str | None, finished: TurnStatus | None
+) -> AsyncIterator[str]:
+    yield f"retry: {_RECONNECT_MS}\n\n"
+    if finished is not None and not await stream_exists(redis, turn_id):
+        # The stream has expired: just tell how the turn ended.
+        final = "completed" if finished == TurnStatus.COMPLETED else "failed"
+        yield _message(None, status_batch_json(final))
+        return
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + _STREAM_SECONDS
+    seen = after is not None
+    async for batch in read_events(redis, turn_id, after=after, block_ms=_KEEPALIVE_MS):
+        if batch is None:
+            # A stream that existed and is gone has expired (the client
+            # reconnects and gets the final status); before the turn starts
+            # running there is none yet, so keep waiting.
+            if seen and not await stream_exists(redis, turn_id):
+                return
+            yield ": keep-alive\n\n"
+        else:
+            seen = True
+            yield _message(batch.id, batch.events_json)
+            if batch.final:
+                return
+        if loop.time() >= deadline:
+            return
+
+
+def _message(event_id: str | None, events_json: str) -> str:
+    head = f"id: {event_id}\n" if event_id is not None else ""
+    return f'{head}event: events\ndata: {{"events":{events_json}}}\n\n'

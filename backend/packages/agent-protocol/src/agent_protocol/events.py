@@ -11,13 +11,18 @@ from pydantic import Field, NonNegativeInt
 
 from ._base import ProtocolModel
 
+# Longest ``ToolResult.content`` the runner sends; the full result is in the
+# transcript.
+MAX_TOOL_RESULT_CHARS = 4000
+
 
 class _Event(ProtocolModel):
     """Fields every event has.
 
     Attributes:
         seq: Number the runner gives the event, strictly increasing within a turn,
-            so a resent event can be recognised and dropped.
+            so a resent event can be recognised and dropped. The API's own
+            ``TurnStatusEvent`` carries 0.
     """
 
     seq: NonNegativeInt
@@ -62,7 +67,8 @@ class ToolInputDelta(_Event):
 
 
 class ToolResult(_Event):
-    """A tool call's result, possibly shortened; the full one is in the transcript.
+    """A tool call's result, at most ``MAX_TOOL_RESULT_CHARS`` long; the full one is
+    in the transcript.
 
     Attributes:
         tool_use_id: Id of the tool call.
@@ -81,7 +87,8 @@ class ToolResult(_Event):
 class TurnStatusEvent(_Event):
     """The turn's status changed. ``completed`` and ``failed`` end the stream.
 
-    Sent by the runner, and by the API when the runner can't (e.g. it died).
+    Only the API sends these: ``running`` once the sandbox is up, then the outcome
+    when the runner reports it or the API fails the turn. The runner never does.
 
     Attributes:
         status: The new status.

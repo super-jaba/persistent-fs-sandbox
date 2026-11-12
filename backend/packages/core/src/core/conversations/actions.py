@@ -499,6 +499,48 @@ async def complete_turn(
     return turn
 
 
+async def fail_turn(
+    session: AsyncSession, *, turn_id: uuid.UUID, stop_reason: TurnStopReason
+) -> Turn | None:
+    """End a ``starting`` or ``running`` turn as ``failed`` on the API's side.
+
+    For when the runner can't report, e.g. the launch failed. Needs no token. Takes
+    the same locks as ``complete_turn`` (conversation, then turn), so it can't
+    overwrite a result the runner reports at the same moment: whichever commits
+    first wins, and the other finds the turn finished.
+
+    Args:
+        session: Session to write with. It is committed when the turn changes.
+        turn_id: Id of the turn.
+        stop_reason: Why it failed.
+
+    Returns:
+        The failed turn, or None if it had already finished (nothing changed).
+
+    Raises:
+        TurnNotFoundError: If no turn has this id.
+    """
+    turn = await session.get(Turn, turn_id)
+    if turn is None:
+        raise TurnNotFoundError(f"Turn {turn_id} not found.")
+    await session.get(
+        Conversation,
+        turn.conversation_id,
+        with_for_update=True,
+        populate_existing=True,
+    )
+    turn = await session.get(Turn, turn_id, populate_existing=True)
+    if turn is None or turn.status not in ACTIVE_TURN_STATUSES:
+        return None
+    turn.status = TurnStatus.FAILED
+    turn.stop_reason = stop_reason
+    turn.finished_at = func.now()
+    await session.commit()
+    await session.refresh(turn)
+    logger.info("Turn %s failed (stop_reason=%s)", turn_id, stop_reason)
+    return turn
+
+
 async def list_messages(
     session: AsyncSession,
     *,

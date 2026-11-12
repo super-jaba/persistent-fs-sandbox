@@ -40,3 +40,7 @@ class InvalidSessionIdError(ValueError):
 
 class InvalidPromptError(ValueError):
     """Raised when a prompt is empty or too long."""
+
+
+class TurnLaunchError(Exception):
+    """Raised when a turn's runner couldn't be started in its sandbox."""

@@ -21,8 +21,11 @@ class AzureConfig(BaseModel):
         SANDBOX_REGION: Region of the sandbox group's data-plane endpoint.
         SANDBOX_VOLUME_IDENTITY_ID: Resource ID of the user-assigned identity the
             group mounts volumes with (``sandboxIdentityId`` output).
-        SANDBOX_DISK: Public disk image for new sandboxes, until the agent image
-            exists.
+        SANDBOX_DISK: Public disk image for new sandboxes when
+            ``SANDBOX_DISK_IMAGE_ID`` is unset.
+        SANDBOX_DISK_IMAGE_ID: Id of the disk image turn sandboxes boot from
+            (``make sandbox-disk-image`` prints it). Empty or None falls back to
+            ``SANDBOX_DISK``, which has no turn runner.
     """
 
     SUBSCRIPTION_ID: str
@@ -34,3 +37,4 @@ class AzureConfig(BaseModel):
     SANDBOX_REGION: str = "eastus2"
     SANDBOX_VOLUME_IDENTITY_ID: str
     SANDBOX_DISK: str = "ubuntu"
+    SANDBOX_DISK_IMAGE_ID: str | None = None

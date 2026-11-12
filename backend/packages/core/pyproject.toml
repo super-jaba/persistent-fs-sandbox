@@ -8,6 +8,7 @@ authors = [
 ]
 requires-python = ">=3.14"
 dependencies = [
+    "agent-protocol",
     "aiohttp>=3.14.5",
     "alembic>=1.16",
     "asyncpg>=0.32.0",
@@ -16,6 +17,8 @@ dependencies = [
     "azure-storage-blob>=12.31.1",
     "pwdlib[argon2]>=0.3.1",
     "pydantic-settings>=2.16.2",
+    "redis>=6.4",
+    "redis-entraid>=1.0",
     "sqlalchemy[asyncio]>=2.0",
 ]
 
@@ -25,6 +28,9 @@ build-backend = "uv_build"
 
 [project.scripts]
 main = "core.main:main"
+
+[tool.uv.sources]
+agent-protocol = { workspace = true }
 
 [tool.pyright]
 venvPath = "../.."

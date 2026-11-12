@@ -2,6 +2,7 @@ from collections.abc import Mapping
 
 from azure.containerapps.sandbox import (
     AzureBlobByoManagedIdentityAuth,
+    EgressPolicy,
     Sandbox,
     SandboxGroupIdentitySelector,
     SandboxVolume,
@@ -12,11 +13,14 @@ from azure.core.exceptions import HttpResponseError, ResourceNotFoundError
 from core.infra.errors import SandboxStartError, VolumeInUseError
 
 from .models import ExecResult, SandboxRef, SandboxSpec
+from .throttle import SandboxThrottle
 
 # A sandbox with a BYO volume is normally Running in about 2.5 s.
 START_TIMEOUT_SECONDS = 300
 # Deleting a volume took about 15 s to reach 404 in the experiment.
 DELETE_TIMEOUT_SECONDS = 300
+# How often a create is polled: a sandbox is usually Running in about 2.5 s.
+START_POLL_SECONDS = 1
 # Sandboxes in these states are never reused.
 DEAD_STATES = frozenset({"failed", "deleting"})
 
@@ -26,7 +30,8 @@ class AzureSandboxes:
 
     Wraps the Azure SDK only: callers choose volume names and labels. A volume is
     an ``AzureBlobByo`` volume over one workspace container, mounted through the
-    group's user-assigned identity.
+    group's user-assigned identity. Every call goes through one ``SandboxThrottle``
+    (rate limit, retries on 429); the polls inside the SDK's waits don't.
 
     Example::
 
@@ -48,7 +53,12 @@ class AzureSandboxes:
     """
 
     def __init__(
-        self, client: SandboxGroupClient, *, spec: SandboxSpec, volume_identity_id: str
+        self,
+        client: SandboxGroupClient,
+        *,
+        spec: SandboxSpec,
+        volume_identity_id: str,
+        throttle: SandboxThrottle | None = None,
     ) -> None:
         """Wrap an open sandbox group client.
 
@@ -58,10 +68,12 @@ class AzureSandboxes:
             spec: Image, size and mount path for new sandboxes.
             volume_identity_id: Resource ID of the user-assigned identity attached
                 to the group that may read and write the workspace containers.
+            throttle: Paces the calls; a new one with the default rate if None.
         """
         self._client = client
         self._spec = spec
         self._volume_identity_id = volume_identity_id
+        self._throttle = throttle or SandboxThrottle()
 
     async def ensure_volume(self, name: str, *, container_resource_id: str) -> None:
         """Create a blob volume over a container if it doesn't exist yet.
@@ -72,7 +84,7 @@ class AzureSandboxes:
                 ``WorkspaceBlobStore.container_resource_id``.
         """
         try:
-            await self._client.get_volume(name)
+            await self._throttle.call(lambda: self._client.get_volume(name))
             return
         except ResourceNotFoundError:
             pass
@@ -82,11 +94,13 @@ class AzureSandboxes:
             )
         )
         try:
-            await self._client.create_volume(
-                name,
-                type="AzureBlobByo",
-                storage_container_resource_id=container_resource_id,
-                auth=auth,
+            await self._throttle.call(
+                lambda: self._client.create_volume(
+                    name,
+                    type="AzureBlobByo",
+                    storage_container_resource_id=container_resource_id,
+                    auth=auth,
+                )
             )
         except HttpResponseError as exc:
             # The SDK has no mapping for 409: another caller created it first.
@@ -107,8 +121,10 @@ class AzureSandboxes:
             TimeoutError: If the volume still exists after the wait.
         """
         try:
-            poller = await self._client.begin_delete_volume(
-                name, polling_timeout=DELETE_TIMEOUT_SECONDS
+            poller = await self._throttle.call(
+                lambda: self._client.begin_delete_volume(
+                    name, polling_timeout=DELETE_TIMEOUT_SECONDS
+                )
             )
         except ResourceNotFoundError:
             return
@@ -134,13 +150,15 @@ class AzureSandboxes:
         """
         if sandbox_id is not None:
             try:
-                sandbox = await self._client.get_sandbox(sandbox_id)
+                sandbox = await self._throttle.call(
+                    lambda: self._client.get_sandbox(sandbox_id)
+                )
             except ResourceNotFoundError:
                 pass
             else:
                 if not _is_dead(sandbox):
                     return _to_ref(sandbox)
-        async for sandbox in self._client.list_sandboxes(labels=dict(labels)):
+        for sandbox in await self._list(labels):
             if not _is_dead(sandbox):
                 return _to_ref(sandbox)
         return None
@@ -157,13 +175,15 @@ class AzureSandboxes:
         Returns:
             The matching sandboxes.
         """
-        return [
-            _to_ref(sandbox)
-            async for sandbox in self._client.list_sandboxes(labels=dict(labels))
-        ]
+        return [_to_ref(sandbox) for sandbox in await self._list(labels)]
 
     async def create_sandbox(
-        self, *, volume_name: str, labels: Mapping[str, str]
+        self,
+        *,
+        volume_name: str,
+        labels: Mapping[str, str],
+        environment: Mapping[str, str] | None = None,
+        egress_policy: EgressPolicy | None = None,
     ) -> SandboxRef:
         """Create a sandbox with a volume mounted and wait until it is Running.
 
@@ -171,34 +191,44 @@ class AzureSandboxes:
             volume_name: Volume to mount at ``spec.mount_path``; create it first
                 with ``ensure_volume``.
             labels: Labels to find the sandbox by later.
+            environment: Env vars of the sandbox. Never put secrets here: the
+                agent can read them.
+            egress_policy: Outbound traffic rules (``build_egress_policy``). None
+                leaves the group's default, which allows everything.
 
         Returns:
             The Running sandbox.
 
         Raises:
             SandboxStartError: If the sandbox fails or isn't Running in time.
+            HttpResponseError: If Azure refuses the create, e.g. 400 when a secret
+                the egress policy references doesn't exist in the group.
         """
         spec = self._spec
-        source = (
-            {"disk_id": spec.disk_image_id}
-            if spec.disk_image_id
-            else {"disk": spec.disk}
-        )
         try:
             # Never pass snapshot_id: the SDK rejects volumes with it.
-            poller = await self._client.begin_create_sandbox(
-                **source,
-                cpu=spec.cpu,
-                memory=spec.memory,
-                auto_suspend_seconds=spec.auto_suspend_seconds,
-                labels=dict(labels),
-                volumes=[
-                    SandboxVolume(volume_name=volume_name, mountpoint=spec.mount_path)
-                ],
-                polling_timeout=START_TIMEOUT_SECONDS,
+            poller = await self._throttle.call(
+                lambda: self._client.begin_create_sandbox(
+                    # Exactly one source: our disk image, else the public disk.
+                    disk=None if spec.disk_image_id else spec.disk,
+                    disk_id=spec.disk_image_id,
+                    cpu=spec.cpu,
+                    memory=spec.memory,
+                    auto_suspend_seconds=spec.auto_suspend_seconds,
+                    labels=dict(labels),
+                    environment=dict(environment) if environment else None,
+                    egress_policy=egress_policy,
+                    volumes=[
+                        SandboxVolume(
+                            volume_name=volume_name, mountpoint=spec.mount_path
+                        )
+                    ],
+                    polling_timeout=START_TIMEOUT_SECONDS,
+                    polling_interval=START_POLL_SECONDS,
+                )
             )
             sandbox_client = await poller.result()
-            sandbox = await sandbox_client.get()
+            sandbox = await self._throttle.call(sandbox_client.get)
         except (TimeoutError, RuntimeError) as exc:
             raise SandboxStartError(str(exc)) from exc
         return _to_ref(sandbox)
@@ -222,7 +252,7 @@ class AzureSandboxes:
         """
         sandbox_client = self._client.get_sandbox_client(sandbox_id)
         try:
-            sandbox = await sandbox_client.get()
+            sandbox = await self._throttle.call(sandbox_client.get)
             state = (sandbox.state or "").lower()
             if state in ("creating", "resuming"):
                 sandbox = await sandbox_client.wait_for_running(
@@ -251,9 +281,26 @@ class AzureSandboxes:
             The command's exit code and output.
         """
         sandbox_client = self._client.get_sandbox_client(sandbox_id)
-        result = await sandbox_client.exec(command)
+        result = await self._throttle.call(lambda: sandbox_client.exec(command))
         return ExecResult(
             exit_code=result.exit_code, stdout=result.stdout, stderr=result.stderr
+        )
+
+    async def write_file(
+        self, sandbox_id: str, path: str, data: str | bytes, *, mode: str | None = None
+    ) -> None:
+        """Write a file to a Running sandbox's local disk, creating its directories.
+
+        Args:
+            sandbox_id: Sandbox ID.
+            path: Absolute path inside the sandbox.
+            data: File contents; str is written as UTF-8.
+            mode: Octal permission bits, e.g. ``"0600"``; the service's default if
+                None.
+        """
+        sandbox_client = self._client.get_sandbox_client(sandbox_id)
+        await self._throttle.call(
+            lambda: sandbox_client.write_file(path, data, mode=mode)
         )
 
     async def delete_sandbox(self, sandbox_id: str) -> None:
@@ -267,12 +314,20 @@ class AzureSandboxes:
         """
         sandbox_client = self._client.get_sandbox_client(sandbox_id)
         try:
-            poller = await sandbox_client.begin_delete(
-                polling_timeout=DELETE_TIMEOUT_SECONDS
+            poller = await self._throttle.call(
+                lambda: sandbox_client.begin_delete(
+                    polling_timeout=DELETE_TIMEOUT_SECONDS
+                )
             )
         except ResourceNotFoundError:
             return
         await poller.result()
+
+    async def _list(self, labels: Mapping[str, str]) -> list[Sandbox]:
+        async def page() -> list[Sandbox]:
+            return [s async for s in self._client.list_sandboxes(labels=dict(labels))]
+
+        return await self._throttle.call(page)
 
 
 def _is_dead(sandbox: Sandbox) -> bool:
