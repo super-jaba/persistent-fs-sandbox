@@ -52,6 +52,7 @@ If a save fails, the hook denies the tool and returns `continue: false`; the CLI
 | `RUNNER_REQUEST_TIMEOUT_S` | `30` | Timeout of each HTTP request |
 | `RUNNER_HOOK_TIMEOUT_S` | `90` | The CLI's timeout per hook. Must exceed the two above combined: a hook that times out is skipped, and the save point with it |
 | `RUNNER_LOG_LEVEL` | `INFO` | Log level (logs go to stderr) |
+| `RUNNER_SANDBOX_AUTH` | unset | `X-Sandbox-Auth` to send yourself, only outside a sandbox (against the real API, set it to `API_SANDBOX_AUTH_SECRET`). In a sandbox the egress proxy adds the header |
 
 The image sets the CLI environment (`ANTHROPIC_API_KEY=placeholder`, telemetry and auto-update off, `BASH_MAX_TIMEOUT_MS=600000`, the system CA bundle for Python and the CLI); see the `Dockerfile`.
 

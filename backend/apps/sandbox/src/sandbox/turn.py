@@ -83,6 +83,7 @@ async def run_turn(spec: TurnSpec, config: RunnerConfig) -> ExitCode:
         token=spec.token.get_secret_value(),
         retry_s=config.save_retry_s,
         request_timeout_s=config.request_timeout_s,
+        sandbox_auth=config.sandbox_auth,
     ) as api:
         state = TurnState()
         shipper = TranscriptShipper(api)

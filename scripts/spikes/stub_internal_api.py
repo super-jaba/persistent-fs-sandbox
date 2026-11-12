@@ -140,7 +140,7 @@ def build_app(args: argparse.Namespace) -> FastAPI:
             state["session_id"] = session_id
         elif state["session_id"] != session_id:
             logger.error("%s session mismatch: %s", stamp(), session_id)
-            raise HTTPException(409, "session mismatch")
+            raise HTTPException(422, "session mismatch")
         stored = []
         for entry in batch.entries:
             for block in _blocks(entry):
