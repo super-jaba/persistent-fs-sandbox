@@ -201,7 +201,7 @@ ifeq ($(API_BUILDER),docker)
 	docker buildx build --platform linux/amd64 -f backend/apps/api/Dockerfile -t $(API_NEW_IMAGE) --push backend
 else
 	az acr build --registry $(call INFRA_OUTPUT,registryName) --image api:$(API_TAG) \
-		--file apps/api/Dockerfile backend
+		--file backend/apps/api/Dockerfile backend
 endif
 
 api-migrate:  # run alembic upgrade head in Azure from <registry>/api:<API_TAG>
