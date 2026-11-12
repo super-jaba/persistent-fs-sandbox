@@ -3,7 +3,8 @@
 Every call carries the proxy's ``X-Sandbox-Auth`` header (checked for the whole
 router) and the turn token as ``Authorization: Bearer``. Statuses follow the
 runner contract in ``agent_protocol.routes``: 401/403 mean a bug in auth, 409
-means the turn is no longer running and the runner must stop.
+means the turn is no longer running and the runner must stop. A session mismatch
+is a 422: the turn is still running, so the runner must report it, not just stop.
 """
 
 import json
@@ -51,9 +52,9 @@ def _http(exc: Exception) -> HTTPException:
     match exc:
         case InvalidTurnTokenError():
             return HTTPException(status.HTTP_403_FORBIDDEN, str(exc))
-        case TurnNotActiveError() | SessionMismatchError():
+        case TurnNotActiveError():
             return HTTPException(status.HTTP_409_CONFLICT, str(exc))
-        case InvalidSessionIdError():
+        case InvalidSessionIdError() | SessionMismatchError():
             return HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc))
     raise TypeError(f"No status for {type(exc).__name__}") from exc
 
