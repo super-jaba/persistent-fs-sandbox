@@ -18,7 +18,7 @@ from core.conversations import (
 )
 
 from api.auth.dependencies import CurrentUser
-from api.dependencies import AzureDep, SessionDep
+from api.dependencies import AzureDep, LauncherDep, SessionDep
 from api.responses import (
     UNAUTHORIZED_RESPONSE,
     ErrorResponse,
@@ -250,6 +250,7 @@ async def send_message_route(
     body: TurnRequest,
     user: CurrentUser,
     session: SessionDep,
+    launcher: LauncherDep,
 ) -> TurnResponse:
     """Send a message to the agent in one of the current user's conversations.
 
@@ -273,8 +274,7 @@ async def send_message_route(
         TurnInProgressError,
     ) as exc:
         raise _http(exc) from exc
-    # TODO: launch the turn. Until the launcher exists it stays starting, and the
-    # conversation answers 409 to every further message.
+    launcher.launch(turn.id)
     return TurnResponse.model_validate(turn)
 
 
