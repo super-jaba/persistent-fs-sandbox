@@ -21,11 +21,14 @@ class CoreSettings(BaseSettings):
     Attributes:
         DATABASE_URL: Async SQLAlchemy URL of the database, from ``DATABASE_URL``,
             e.g. ``postgresql+asyncpg://app:app@localhost:5432/app``.
+        DATABASE_ENTRA_AUTH: Sign in with Microsoft Entra tokens instead of the
+            URL's password, from ``DATABASE_ENTRA_AUTH`` (the migration job in Azure).
     """
 
     model_config = SettingsConfigDict(env_file=ENV_FILE, extra="ignore")
 
     DATABASE_URL: str
+    DATABASE_ENTRA_AUTH: bool = False
 
 
 @lru_cache

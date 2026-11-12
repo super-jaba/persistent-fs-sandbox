@@ -2,11 +2,13 @@ import asyncio
 from logging.config import fileConfig
 
 from alembic import context
+from azure.identity.aio import DefaultAzureCredential
 from sqlalchemy import pool
 from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import async_engine_from_config
 
 from core._settings import get_core_settings
+from core.infra.database import use_entra_auth
 from core.infra.database.tables import Base
 
 # this is the Alembic Config object, which provides
@@ -76,11 +78,18 @@ async def run_async_migrations() -> None:
         prefix="sqlalchemy.",
         poolclass=pool.NullPool,
     )
+    credential = None
+    if get_core_settings().DATABASE_ENTRA_AUTH:
+        credential = DefaultAzureCredential()
+        use_entra_auth(connectable, credential)
 
-    async with connectable.connect() as connection:
-        await connection.run_sync(do_run_migrations)
-
-    await connectable.dispose()
+    try:
+        async with connectable.connect() as connection:
+            await connection.run_sync(do_run_migrations)
+    finally:
+        await connectable.dispose()
+        if credential is not None:
+            await credential.close()
 
 
 def run_migrations_online() -> None:

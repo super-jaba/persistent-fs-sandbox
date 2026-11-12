@@ -59,3 +59,11 @@ turn's runner; they are left out of the OpenAPI docs. Each call needs:
 A turn that is no longer running gets 409, and the runner must stop. Entries of
 a session other than the conversation's get 422; the runner reports the turn failed. The events
 route checks the token but drops the events until streaming exists.
+
+## Deploying
+
+`Dockerfile` (build context `backend/`) builds the image Azure runs, for both the
+API and the migration job (`alembic upgrade head`). In Azure the API signs in to
+Postgres with Entra tokens (`API_DATABASE_ENTRA_AUTH=true`) and reads
+`API_JWT_SECRET` and `API_SANDBOX_AUTH_SECRET` from Key Vault. Build, migrate and deploy with the `make api-*`
+targets; see "Deploying the API" in `infra/azure/README.md`.

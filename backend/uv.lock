@@ -403,7 +403,6 @@ version = "0.1.0"
 source = { virtual = "." }
 dependencies = [
     { name = "agent-protocol" },
-    { name = "alembic" },
     { name = "api" },
     { name = "core" },
     { name = "sandbox" },
@@ -418,7 +417,6 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "agent-protocol", editable = "packages/agent-protocol" },
-    { name = "alembic", specifier = ">=1.16" },
     { name = "api", editable = "apps/api" },
     { name = "core", editable = "packages/core" },
     { name = "sandbox", editable = "apps/sandbox" },
@@ -635,6 +633,7 @@ version = "0.1.0"
 source = { editable = "packages/core" }
 dependencies = [
     { name = "aiohttp" },
+    { name = "alembic" },
     { name = "asyncpg" },
     { name = "azure-containerapps-sandbox" },
     { name = "azure-identity" },
@@ -647,6 +646,7 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "aiohttp", specifier = ">=3.14.5" },
+    { name = "alembic", specifier = ">=1.16" },
     { name = "asyncpg", specifier = ">=0.32.0" },
     { name = "azure-containerapps-sandbox", specifier = "==0.1.0b4" },
     { name = "azure-identity", specifier = ">=1.27.0" },

@@ -28,17 +28,18 @@ Layer -> resource group (names come from `common/naming.bicep`):
 
 | Layer | Group | Purpose |
 |---|---|---|
-| shared | rg1 | user-assigned identities; Log Analytics, ACR, Key Vault (planned) |
-| app | rg2 | ACA environment, API Container App, jobs (planned) |
+| shared | rg1 | user-assigned identities, ACR, Key Vault |
+| app | rg2 | Log Analytics, ACA environment, API Container App, migration job |
 | compute | rg3 | ACA sandbox group |
-| data | rg4 | workspace storage; databases (planned) |
+| data | rg4 | workspace storage, Redis, Postgres |
 | - | rg5 | scratch; never referenced by main.bicep |
 
 Read `main.bicep` for what actually exists today; this table is the intended split.
 
 ## Rules
 
-1. **One-way dependencies, passed as params.** shared -> data, compute -> app.
+1. **One-way dependencies, passed as params.** shared -> data, shared -> compute,
+   shared + data + compute -> app.
    `main.bicep` passes outputs (IDs, endpoints, principal IDs) into the next layer.
    Layers never use `existing` to reach into another layer.
 2. **Names only come from `common/naming.bicep`.** Add a key there; never build a name inline.
@@ -47,6 +48,8 @@ Read `main.bicep` for what actually exists today; this table is the intended spl
 4. **A role assignment lives in the layer of the resource it grants access to**, takes the
    principal ID as a param, is scoped to the resource (not the group), is named
    `guid(resource.id, principalId, roleId)`, and always sets `principalType`.
+   When the identity is created in the same layer, its principal ID is unknown until
+   deploy time (BCP120): use the identity's resource ID in the `guid` instead.
    Our account is a guest and cannot query Graph, so `--assignee <name>` and
    assignments without `principalType` fail.
 5. **Only assign roles Structured allows:** Reader, Contributor, Storage Blob / Queue /
@@ -55,7 +58,8 @@ Read `main.bicep` for what actually exists today; this table is the intended spl
    Add the GUID to `common/roles.bicep` when first used. Anything else fails with AuthorizationFailed.
 6. **Each layer takes its own `location` param.** Region limits:
    sandboxes eastus2, Postgres centralus, Cosmos eastus2, everything else eastus.
-   Exceptions we chose: workspace storage and Redis sit in eastus2 next to the sandboxes.
+   Exceptions we chose: workspace storage and Redis sit in eastus2 next to the sandboxes;
+   the data layer therefore takes a second `postgresLocation` (centralus).
    Redis is Azure Managed Redis (`Microsoft.Cache/redisEnterprise`); Azure Cache for
    Redis is retiring and closed to new customers.
 7. **Tags:** `main.bicep` sets `project`, `slot`, `managedBy`; each layer adds `layer`.
@@ -82,8 +86,15 @@ Read `main.bicep` for what actually exists today; this table is the intended spl
   Bicep types: suppress with `#disable-next-line BCP081` on that resource only.
 - **Key Vault soft delete** keeps a deleted vault's name for 90 days and purging needs
   subscription rights we lack. Keep purge protection off; add a name seed if a vault must be recreated.
-- **Container App images:** take the image as a param with a placeholder default; set real
-  images from CI or `az containerapp update`, or every infra deploy rolls the app back.
+- **Container App images:** `apiImage` defaults to empty (no app or job), and `make`
+  passes the image the app runs now (`API_IMAGE`), so infra deploys never roll it back.
+  Release with `make api-image`, `make api-migrate`, `make api-deploy`.
+- **Log Analytics lives in the app layer**, so the ACA environment reads its key with
+  `listKeys()` locally; never pass a shared key through module outputs.
+- **Postgres child resources** (databases, administrators, firewall rules) conflict
+  when updated in parallel: chain them with `dependsOn`.
+- **Key Vault references** in a Container App fail the revision if the secret doesn't
+  exist yet: create secrets (`make api-secrets`) before the first `make api-deploy`.
 - **Sandbox group VNet subnet is immutable** once set. Size it before connecting.
 - **Sandbox sizes are tiers** (XL = 4 cores / 8 GiB / 80 GiB). Keep cpu/memory/disk on a tier.
 - **Stale `az` default group:** if commands hit an unexpected group, run

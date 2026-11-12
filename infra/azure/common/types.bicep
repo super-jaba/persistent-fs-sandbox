@@ -26,3 +26,30 @@ type redisClusterSettings = {
   @description('Replicate across two nodes. Can be turned on later but never off again.')
   highAvailability: 'Enabled' | 'Disabled'
 }
+
+@export()
+@description('Size and version of the Postgres flexible server.')
+type postgresServerSettings = {
+  @description('Compute SKU, e.g. "Standard_B1ms".')
+  sku: string
+
+  @description('Compute tier matching the SKU.')
+  tier: 'Burstable' | 'GeneralPurpose' | 'MemoryOptimized'
+
+  @description('PostgreSQL major version, e.g. "18" (same as infra/local).')
+  version: string
+
+  @minValue(32)
+  @description('Storage size in GiB. Can grow later, never shrink.')
+  storageSizeGB: int
+}
+
+@export()
+@description('An API env var whose value is a Key Vault secret. The secret must exist before the app is deployed (make api-secrets).')
+type keyVaultEnvSecret = {
+  @description('Env var name, e.g. "API_JWT_SECRET".')
+  env: string
+
+  @description('Secret name in the vault, e.g. "jwt-secret". Also the container app secret name.')
+  secret: string
+}

@@ -1,10 +1,11 @@
 // Layer: data. Deployed into the data resource group (slot-<x>-rg4).
-// Holds the storage account for workspace files and the Redis cluster for live
-// turn events. The app creates one blob container per workspace at runtime, so
-// no containers are declared here.
+// Holds the storage account for workspace files, the Redis cluster for live
+// turn events and the Postgres server (users, conversations, transcripts). The
+// app creates one blob container per workspace at runtime, so no containers are
+// declared here.
 
 import { roleIds } from '../common/roles.bicep'
-import { redisClusterSettings } from '../common/types.bicep'
+import { postgresServerSettings, redisClusterSettings } from '../common/types.bicep'
 
 @description('Storage account name (from common/naming.bicep).')
 param accountName string
@@ -29,6 +30,24 @@ param redisSettings redisClusterSettings
 
 @description('Entra object IDs (users and managed identities) given full data access to Redis.')
 param redisAccessObjectIds string[] = []
+
+@description('Postgres flexible server name (from common/naming.bicep).')
+param postgresName string
+
+@description('Region for Postgres. Flexible Server: centralus only.')
+param postgresLocation string
+
+@description('Postgres size and version.')
+param postgresSettings postgresServerSettings
+
+@description('Entra principal made Postgres admin (the API identity): its object ID and its name, which is also the database user name.')
+param postgresAdmin {
+  @description('Object ID of the managed identity.')
+  objectId: string
+
+  @description('Name of the managed identity; clients sign in with it as the user.')
+  principalName: string
+}
 
 @description('Tags applied to every resource in this layer.')
 param tags object
@@ -155,8 +174,78 @@ resource redisAccess 'Microsoft.Cache/redisEnterprise/databases/accessPolicyAssi
   }
 ]
 
+// Entra ID only: no password exists. Clients send a token as the password
+// (core.infra.database.use_entra_auth).
+resource postgres 'Microsoft.DBforPostgreSQL/flexibleServers@2025-08-01' = {
+  name: postgresName
+  location: postgresLocation
+  tags: layerTags
+  sku: {
+    name: postgresSettings.sku
+    tier: postgresSettings.tier
+  }
+  properties: {
+    version: postgresSettings.version
+    storage: {
+      storageSizeGB: postgresSettings.storageSizeGB
+      autoGrow: 'Enabled'
+    }
+    backup: {
+      backupRetentionDays: 7
+      geoRedundantBackup: 'Disabled'
+    }
+    highAvailability: {
+      mode: 'Disabled'
+    }
+    network: {
+      publicNetworkAccess: 'Enabled'
+    }
+    authConfig: {
+      activeDirectoryAuth: 'Enabled'
+      passwordAuth: 'Disabled'
+      tenantId: tenant().tenantId
+    }
+  }
+}
+
+resource postgresDatabase 'Microsoft.DBforPostgreSQL/flexibleServers/databases@2025-08-01' = {
+  parent: postgres
+  name: 'app'
+  properties: {
+    charset: 'UTF8'
+    collation: 'en_US.utf8'
+  }
+}
+
+// Admins own the schema (migrations) as well as using it. One admin, so no
+// parallel-update conflicts between administrator resources.
+resource postgresEntraAdmin 'Microsoft.DBforPostgreSQL/flexibleServers/administrators@2025-08-01' = {
+  parent: postgres
+  name: postgresAdmin.objectId
+  properties: {
+    principalType: 'ServicePrincipal'
+    principalName: postgresAdmin.principalName
+    tenantId: tenant().tenantId
+  }
+  dependsOn: [postgresDatabase]
+}
+
+// Consumption Container Apps have no fixed outbound IP, so allow Azure-hosted
+// sources (0.0.0.0 is Azure's marker for that). Entra-only auth is the guard.
+resource postgresAllowAzure 'Microsoft.DBforPostgreSQL/flexibleServers/firewallRules@2025-08-01' = {
+  parent: postgres
+  name: 'AllowAzureServices'
+  properties: {
+    startIpAddress: '0.0.0.0'
+    endIpAddress: '0.0.0.0'
+  }
+  dependsOn: [postgresEntraAdmin]
+}
+
 output workspaceStorageName string = account.name
 output workspaceStorageId string = account.id
 output workspaceBlobEndpoint string = account.properties.primaryEndpoints.blob
 output redisHost string = redis.properties.hostName
 output redisPort int = redisDatabase.properties.port
+output postgresHost string = postgres.properties.fullyQualifiedDomainName
+output postgresDatabase string = postgresDatabase.name
