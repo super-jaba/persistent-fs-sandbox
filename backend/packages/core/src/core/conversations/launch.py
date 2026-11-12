@@ -140,8 +140,10 @@ async def launch_turn(
             timeout_s=config.timeout_s,
         )
         spec_path = f"{TURNS_DIR}/{turn_id}.json"
+        # Root owns the file, and exec runs as agent in our image, so the runner
+        # needs read access for others; AGENT_HOME (0700) keeps other users out.
         await infra.sandboxes.write_file(
-            ref.id, spec_path, spec.model_dump_json(), mode="0600"
+            ref.id, spec_path, spec.model_dump_json(), mode=0o644
         )
         result = await infra.sandboxes.exec(ref.id, _start_command(turn_id, spec_path))
         if result.exit_code != 0:
