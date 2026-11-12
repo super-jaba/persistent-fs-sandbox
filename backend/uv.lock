@@ -192,6 +192,7 @@ name = "api"
 version = "0.1.0"
 source = { editable = "apps/api" }
 dependencies = [
+    { name = "agent-protocol" },
     { name = "core" },
     { name = "fastapi" },
     { name = "pydantic-settings" },
@@ -202,6 +203,7 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
+    { name = "agent-protocol", editable = "packages/agent-protocol" },
     { name = "core", editable = "packages/core" },
     { name = "fastapi", specifier = ">=0.162.2" },
     { name = "pydantic-settings", specifier = ">=2.16.2" },
