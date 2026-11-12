@@ -15,9 +15,16 @@ interface FileBrowserProps {
   /** Creates the workspace if needed and resolves to its id. */
   ensureWorkspace: () => Promise<string>
   loading: boolean
+  /** Files modified after this (the current or last turn's start) are marked CHANGED. */
+  changedSince: string | null
 }
 
-export function FileBrowser({ workspaceId, ensureWorkspace, loading }: FileBrowserProps) {
+export function FileBrowser({
+  workspaceId,
+  ensureWorkspace,
+  loading,
+  changedSince,
+}: FileBrowserProps) {
   const queryClient = useQueryClient()
   const inputRef = useRef<HTMLInputElement>(null)
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set([UPLOAD_FOLDER]))
@@ -104,6 +111,7 @@ export function FileBrowser({ workspaceId, ensureWorkspace, loading }: FileBrows
                   depth={0}
                   expanded={expanded}
                   onToggle={toggle}
+                  changedSince={changedSince}
                 />
               )}
               {loading && <div className={styles.status}>Loading…</div>}

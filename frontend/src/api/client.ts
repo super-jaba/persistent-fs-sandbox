@@ -33,18 +33,34 @@ export interface RequestOptions {
   json?: unknown
   /** Sent as application/x-www-form-urlencoded. */
   form?: Record<string, string>
+  /** Extra request headers. */
+  headers?: Record<string, string>
   signal?: AbortSignal
 }
 
 /** Call the API and parse its JSON answer; throws ApiError on a non-2xx status. */
 export async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
+  const response = await send(path, options, 'application/json')
+  if (response.status === 204) return undefined as T
+  return (await response.json()) as T
+}
+
+/**
+ * Open a streaming response (server-sent events) and return it unread; throws
+ * ApiError on a non-2xx status, like `request`.
+ */
+export function openStream(path: string, options: RequestOptions = {}): Promise<Response> {
+  return send(path, options, 'text/event-stream')
+}
+
+async function send(path: string, options: RequestOptions, accept: string): Promise<Response> {
   const { method = 'GET', query, json, form, signal } = options
   const url = new URL(API_URL + path, window.location.origin)
   for (const [name, value] of Object.entries(query ?? {})) {
     if (value !== undefined) url.searchParams.set(name, String(value))
   }
 
-  const headers: Record<string, string> = { Accept: 'application/json' }
+  const headers: Record<string, string> = { Accept: accept, ...options.headers }
   const token = getSessionToken()
   if (token) headers.Authorization = `Bearer ${token}`
   let body: BodyInit | undefined
@@ -60,8 +76,7 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
     if (response.status === 401 && token) onUnauthorized()
     throw new ApiError(response.status, await readDetail(response))
   }
-  if (response.status === 204) return undefined as T
-  return (await response.json()) as T
+  return response
 }
 
 async function readDetail(response: Response): Promise<ApiError['detail']> {

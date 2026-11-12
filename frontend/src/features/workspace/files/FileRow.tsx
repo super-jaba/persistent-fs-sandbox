@@ -14,9 +14,11 @@ interface FileRowProps {
   path: string
   entry: FileEntry
   depth: number
+  /** Modified during the current or last turn. */
+  changed: boolean
 }
 
-export function FileRow({ workspaceId, path, entry, depth }: FileRowProps) {
+export function FileRow({ workspaceId, path, entry, depth, changed }: FileRowProps) {
   const [downloading, setDownloading] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -34,10 +36,18 @@ export function FileRow({ workspaceId, path, entry, depth }: FileRowProps) {
 
   return (
     <li>
-      <div className={styles.fileRow} style={{ paddingLeft: indent(depth) }}>
+      <div
+        className={`${styles.fileRow} ${changed ? styles.changed : ''}`}
+        style={{ paddingLeft: indent(depth) }}
+      >
         <span className={styles.name} title={path}>
           {entry.path}
         </span>
+        {changed && (
+          <span className={styles.changedBadge} title="Changed by the agent in the latest turn">
+            CHANGED
+          </span>
+        )}
         {entry.size !== null && <span className={styles.size}>{formatBytes(entry.size)}</span>}
         <button
           type="button"

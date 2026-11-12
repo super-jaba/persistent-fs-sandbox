@@ -1,34 +1,25 @@
-import { useQuery } from '@tanstack/react-query'
-import { useMemo } from 'react'
-
 import { errorMessage } from '../../../api/client'
-import { messagesQuery } from '../../../api/queries'
-import type { Conversation } from '../../../api/types'
 import styles from './Chat.module.css'
 import { Composer } from './Composer'
 import { MessageList } from './MessageList'
-import { fromHistory } from './model/fromHistory'
+import { TurnStatusBar } from './TurnStatusBar'
+import type { ConversationState } from './useConversation'
 
 interface ChatProps {
-  /** Null on /w/new and while the conversation loads. */
-  conversation: Conversation | null
-  isNew: boolean
+  chat: ConversationState
+  /** The conversation itself is still loading. */
+  loading: boolean
 }
 
-/** The conversation's saved history and the composer. */
-export function Chat({ conversation, isNew }: ChatProps) {
-  const history = useQuery({
-    ...messagesQuery(conversation?.id ?? ''),
-    enabled: conversation !== null,
-  })
-  const activeTurnId = conversation?.active_turn?.id ?? null
-  const items = useMemo(
-    () => (history.data ? fromHistory(history.data, { activeTurnId }) : []),
-    [history.data, activeTurnId],
-  )
-
-  const loading = !isNew && (conversation === null || history.isPending)
+/** The conversation: history and the live turn, the turn status and the composer. */
+export function Chat({ chat, loading: conversationLoading }: ChatProps) {
+  const { history, items, activeTurn, summary, send, sendError } = chat
+  const loading = conversationLoading || (history.isPending && history.fetchStatus !== 'idle')
   const showIntro = !loading && !history.isError && items.length === 0
+  // From the live status, so a finished turn frees the composer even before the
+  // conversation is refetched.
+  const busy =
+    activeTurn !== null && (summary?.status === 'starting' || summary?.status === 'running')
 
   return (
     <section className={styles.chat} aria-label="Conversation">
@@ -54,10 +45,16 @@ export function Chat({ conversation, isNew }: ChatProps) {
         </MessageList>
       )}
       <Composer
+        onSend={send}
+        disabled={busy}
+        error={sendError}
+        status={summary && <TurnStatusBar summary={summary} />}
         placeholder={
-          items.length === 0
-            ? 'e.g. Read uploads/report.pdf and build an Excel workbook with one sheet per table'
-            : 'Message the agent'
+          busy
+            ? 'The agent is working. You can type your next message once it finishes.'
+            : items.length === 0
+              ? 'e.g. Read uploads/report.pdf and build an Excel workbook with one sheet per table'
+              : 'Message the agent'
         }
       />
     </section>

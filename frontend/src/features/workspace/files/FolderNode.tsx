@@ -14,6 +14,7 @@ interface FolderContentsProps {
   depth: number
   expanded: ReadonlySet<string>
   onToggle: (path: string) => void
+  changedSince: string | null
 }
 
 /** The entries of one folder; subfolders load when expanded. */
@@ -23,6 +24,7 @@ export function FolderContents({
   depth,
   expanded,
   onToggle,
+  changedSince,
 }: FolderContentsProps) {
   const listing = useQuery(filesQuery(workspaceId, path))
 
@@ -63,6 +65,11 @@ export function FolderContents({
               path={entryPath}
               entry={entry}
               depth={depth}
+              changed={
+                changedSince !== null &&
+                entry.modified_at !== null &&
+                Date.parse(entry.modified_at) > Date.parse(changedSince)
+              }
             />
           )
         }
@@ -87,6 +94,7 @@ export function FolderContents({
                 depth={depth + 1}
                 expanded={expanded}
                 onToggle={onToggle}
+                changedSince={changedSince}
               />
             )}
           </li>

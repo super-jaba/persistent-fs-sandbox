@@ -43,15 +43,25 @@ instead (served when `API_DEBUG=true`).
   doesn't return yet.
 - `src/features/workspace/`: `/w/new` and `/w/:conversationId` are one route, so
   the page survives the URL swap after `useEnsureConversation` creates the
-  conversation on the first upload.
+  conversation on the first upload or message.
   - `files/`: lazy folder tree, uploads (XHR for progress, three at a time, asks
-    before replacing), downloads (a fresh signed link per click).
-  - `chat/`: saved history (`model/fromHistory.ts`) rendered as messages and tool
-    cards (`model/toolView.ts`); `model/types.ts` is the item shape the live
-    stream will also produce.
+    before replacing), downloads (a fresh signed link per click). Files changed
+    since the current or last turn started are marked CHANGED.
+  - `chat/`: `useConversation` ties it together: saved history
+    (`model/fromHistory.ts`), the active turn followed live, and sending.
 
-## Not here yet
+## Turns
 
-Sending a turn, the live event stream and the turn status bar are being built
-separately. `Composer` takes an `onSend` prop for it; without one, Send stays
-disabled.
+Sending a message posts a turn; `followTurn.ts` then reads its server-sent events
+from `GET /turns/{id}/events` (`lib/sse.ts` parses them; `EventSource` can't send
+the bearer token). The server closes each connection after a few minutes, so it
+reconnects with `Last-Event-ID`. After three failed connections it polls the turn
+and the saved history every 2 s instead.
+
+`model/liveReducer.ts` turns events into the same chat items history produces:
+text grows with a caret, and a tool's input (`partial-json`) streams into its
+card. While a turn runs, its saved entries are left out and the live items shown
+instead, because the stream replays the turn from its start (so a reload shows
+nothing twice). When the turn ends, the saved history is fetched first and only
+then is the live view dropped. The status bar shows status, elapsed time, tool
+calls and an estimate of streamed tokens (characters / 4), then the real usage.

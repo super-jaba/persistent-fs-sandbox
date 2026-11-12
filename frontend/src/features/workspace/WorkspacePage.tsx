@@ -8,6 +8,7 @@ import header from '../../components/Header.module.css'
 import { ChevronLeft } from '../../lib/icons'
 import { shortWorkspaceId } from '../../lib/format'
 import { Chat } from './chat/Chat'
+import { useConversation } from './chat/useConversation'
 import { FileBrowser } from './files/FileBrowser'
 import { useEnsureConversation } from './useEnsureConversation'
 import styles from './WorkspacePage.module.css'
@@ -29,9 +30,14 @@ export function WorkspacePage({ conversationId, instanceKey }: WorkspacePageProp
     [ensureConversation],
   )
 
+  const chat = useConversation({ conversation: conversation.data ?? null, ensureConversation })
+
   const workspaceId = conversation.data?.workspace_id ?? null
   const notFound =
     conversation.error instanceof ApiError && [404, 422].includes(conversation.error.status)
+  // Named after its first message, until the API has titles.
+  const firstMessage = chat.items.find((item) => item.kind === 'user')
+  const title = firstMessage?.kind === 'user' ? firstMessage.text.split('\n', 1)[0] : undefined
 
   return (
     <div className={styles.page}>
@@ -48,7 +54,9 @@ export function WorkspacePage({ conversationId, instanceKey }: WorkspacePageProp
           </>
         ) : (
           <>
-            <span className={header.title}>Untitled workspace</span>
+            <span className={header.title} title={title}>
+              {title || 'Untitled workspace'}
+            </span>
             {workspaceId && <span className={header.mono}>{shortWorkspaceId(workspaceId)}</span>}
           </>
         )}
@@ -74,8 +82,9 @@ export function WorkspacePage({ conversationId, instanceKey }: WorkspacePageProp
             workspaceId={workspaceId}
             ensureWorkspace={ensureWorkspace}
             loading={conversationId !== null && conversation.isPending}
+            changedSince={chat.changedSince}
           />
-          <Chat conversation={conversation.data ?? null} isNew={conversationId === null} />
+          <Chat chat={chat} loading={conversationId !== null && conversation.isPending} />
         </div>
       )}
     </div>

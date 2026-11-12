@@ -1,4 +1,4 @@
-import { useId, useState, type FormEvent, type KeyboardEvent } from 'react'
+import { useId, useState, type FormEvent, type KeyboardEvent, type ReactNode } from 'react'
 
 import styles from './Chat.module.css'
 
@@ -6,19 +6,22 @@ import styles from './Chat.module.css'
 export const MAX_PROMPT_LENGTH = 100_000
 
 interface ComposerProps {
-  /** Without it the composer can be typed in but not sent. */
-  onSend?: (prompt: string) => Promise<void>
+  /** Rejects when the message wasn't sent; the text is then kept. */
+  onSend: (prompt: string) => Promise<void>
+  /** While a turn runs: one turn at a time per conversation. */
   disabled?: boolean
   placeholder: string
   /** Shown under the box, e.g. why sending failed. */
   error?: string | null
+  /** Shown above the box: the turn status bar. */
+  status?: ReactNode
 }
 
-export function Composer({ onSend, disabled = false, placeholder, error }: ComposerProps) {
+export function Composer({ onSend, disabled = false, placeholder, error, status }: ComposerProps) {
   const id = useId()
   const [prompt, setPrompt] = useState('')
   const [sending, setSending] = useState(false)
-  const canSend = onSend !== undefined && !disabled && !sending && prompt.trim() !== ''
+  const canSend = !disabled && !sending && prompt.trim() !== ''
 
   async function send() {
     if (!canSend) return
@@ -26,6 +29,8 @@ export function Composer({ onSend, disabled = false, placeholder, error }: Compo
     try {
       await onSend(prompt)
       setPrompt('')
+    } catch {
+      // The caller shows why; keep the text so it can be sent again.
     } finally {
       setSending(false)
     }
@@ -43,13 +48,9 @@ export function Composer({ onSend, disabled = false, placeholder, error }: Compo
     }
   }
 
-  const hint =
-    onSend === undefined
-      ? "Sending messages isn't connected yet."
-      : 'Enter to send · Shift+Enter for a new line'
-
   return (
     <div className={styles.composerWrap}>
+      {status}
       <form className={styles.composer} onSubmit={onSubmit}>
         <label htmlFor={id} className="visually-hidden">
           Message
@@ -57,7 +58,7 @@ export function Composer({ onSend, disabled = false, placeholder, error }: Compo
         <textarea
           id={id}
           className={styles.textarea}
-          rows={3}
+          rows={disabled ? 2 : 3}
           maxLength={MAX_PROMPT_LENGTH}
           placeholder={placeholder}
           disabled={disabled}
@@ -66,9 +67,11 @@ export function Composer({ onSend, disabled = false, placeholder, error }: Compo
           onKeyDown={onKeyDown}
         />
         <div className={styles.composerBar}>
-          <span className={styles.composerHint}>{hint}</span>
+          <span className={styles.composerHint}>
+            {disabled ? '' : 'Enter to send · Shift+Enter for a new line'}
+          </span>
           <button type="submit" className="btn-primary" disabled={!canSend}>
-            Send
+            {sending ? 'Sending…' : 'Send'}
           </button>
         </div>
       </form>

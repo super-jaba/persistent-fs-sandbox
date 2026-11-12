@@ -322,6 +322,52 @@
   padding: 1px 6px;
 }
 
+/* Turn status bar */
+.statusBar {
+  display: flex;
+  align-items: center;
+  gap: 4px 12px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--color-text-muted);
+}
+
+.statusLabel {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 500;
+}
+
+.statusDot {
+  width: 6px;
+  height: 6px;
+  border-radius: 3px;
+  background: currentColor;
+}
+
+.statusLabel[data-status='starting'],
+.statusLabel[data-status='running'] {
+  color: var(--color-warning-text);
+}
+
+.statusLabel[data-status='starting'] .statusDot,
+.statusLabel[data-status='running'] .statusDot {
+  background: var(--color-warning-dot);
+}
+
+.statusLabel[data-status='completed'] {
+  color: var(--color-success);
+}
+
+.statusLabel[data-status='failed'] {
+  color: var(--color-danger);
+}
+
+.statusConnection {
+  margin-left: auto;
+}
+
 /* Composer */
 .composerWrap {
   flex: none;

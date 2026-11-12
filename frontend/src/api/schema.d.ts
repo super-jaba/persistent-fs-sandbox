@@ -338,6 +338,50 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/turns/{turn_id}/events": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Follow a turn live
+         * @description Follow a turn of one of the current user's conversations as it happens.
+         *
+         *     Returns a [server-sent event](https://html.spec.whatwg.org/multipage/server-sent-events.html)
+         *     stream. Each message has `event: events`, an `id:`, and `data:` holding
+         *     `{"events": [...]}`: the turn's live events in order, each with a `type`:
+         *
+         *     - `turn_status`: `running` when the agent starts; `completed` or `failed`
+         *       when the turn ends, after which the stream closes;
+         *     - `text_delta` (`text`): a piece of the agent's reply as it is written;
+         *     - `tool_start` (`tool_use_id`, `name`): the agent started a tool call;
+         *     - `tool_input_delta` (`tool_use_id`, `partial_json`): the next piece of the
+         *       tool call's input; joined in order, the pieces form its JSON input;
+         *     - `tool_result` (`tool_use_id`, `content`, `is_error`, `truncated`): the tool's
+         *       result, shortened when long;
+         *     - `gap` (`dropped`): some events were skipped; rely on the saved messages.
+         *
+         *     Live events are a preview: once the turn has ended, list the conversation's
+         *     messages for the full, saved history. A stream connection lasts a few
+         *     minutes; reconnect with the last `id:` received in `Last-Event-ID` to carry
+         *     on without missing or repeating messages. Lines starting with `:` are
+         *     keep-alives. For a turn that ended a while ago, the stream holds only its
+         *     final `turn_status`.
+         *
+         *     Requires an access token, sent as `Authorization: Bearer <access_token>`
+         *     (use a streaming `fetch`, since a browser's `EventSource` can't send it).
+         */
+        get: operations["stream_turn_events_route_turns__turn_id__events_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -1348,6 +1392,73 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TurnResponse"];
+                };
+            };
+            /** @description The access token is missing, invalid or expired, or its account no longer exists. Sign in again to get a new token. */
+            401: {
+                headers: {
+                    /** @description Authentication scheme to retry the request with. */
+                    "WWW-Authenticate"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The turn doesn't exist or belongs to another user's conversation. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The turn id is malformed. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationErrorResponse"];
+                };
+            };
+        };
+    };
+    stream_turn_events_route_turns__turn_id__events_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Id of the last message received; the stream resumes right after it. */
+                "Last-Event-ID"?: string | null;
+            };
+            path: {
+                turn_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description A server-sent event stream of the turn's live events. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example retry: 1000
+                     *
+                     *     id: 0-1
+                     *     event: events
+                     *     data: {"events":[{"seq":0,"type":"turn_status","status":"running"}]}
+                     *
+                     *     id: 4-0
+                     *     event: events
+                     *     data: {"events":[{"seq":2,"type":"tool_start","tool_use_id":"toolu_01","name":"Write"},{"seq":3,"type":"tool_input_delta","tool_use_id":"toolu_01","partial_json":"{\"file_path\":"}]}
+                     *
+                     *     : keep-alive
+                     */
+                    "text/event-stream": string;
                 };
             };
             /** @description The access token is missing, invalid or expired, or its account no longer exists. Sign in again to get a new token. */
