@@ -13,12 +13,14 @@ from core.workspaces import (
     create_download_url,
     create_upload_url,
     list_files,
+    list_workspaces,
 )
 
 from api.auth.dependencies import CurrentUser
 from api.dependencies import AzureDep, SessionDep
 from api.responses import (
     UNAUTHORIZED_HEADERS,
+    UNAUTHORIZED_RESPONSE,
     ErrorResponse,
     ValidationErrorResponse,
     error_response,
@@ -53,6 +55,24 @@ _PATH_DESCRIPTION = (
     "characters; `.` and `..` segments, `\\` and control characters are not "
     "allowed."
 )
+
+
+class WorkspaceResponse(BaseModel):
+    """A workspace: the files of one conversation."""
+
+    id: uuid.UUID = Field(
+        description="Unique identifier of the workspace.",
+        examples=["0196f7a1-0b2a-7c1d-9e3f-5a7b9c1d3e5f"],
+    )
+    conversation_id: uuid.UUID = Field(
+        description="The workspace's conversation. Each workspace has exactly one.",
+        examples=["0196f7a1-0b2c-7d4e-8f6a-1b3c5d7e9f02"],
+    )
+    created_at: datetime = Field(
+        description="When the workspace was created, as an ISO 8601 timestamp with "
+        "a UTC offset.",
+        examples=["2026-11-10T17:08:00Z"],
+    )
 
 
 class FileEntryResponse(BaseModel):
@@ -122,6 +142,33 @@ def _signed_url_response(link: SignedUrl) -> SignedUrlResponse:
         headers=link.headers,
         expires_at=link.expires_at,
     )
+
+
+@router.get(
+    "",
+    summary="List workspaces",
+    response_description="The current user's workspaces, newest first.",
+    responses={status.HTTP_401_UNAUTHORIZED: UNAUTHORIZED_RESPONSE},
+)
+async def list_workspaces_route(
+    user: CurrentUser, session: SessionDep
+) -> list[WorkspaceResponse]:
+    """List the current user's workspaces, each with its conversation.
+
+    Workspaces are created with **Create a conversation**. Deleted ones are not
+    listed.
+
+    Requires an access token, sent as `Authorization: Bearer <access_token>`.
+    """
+    summaries = await list_workspaces(session, user_id=user.id)
+    return [
+        WorkspaceResponse(
+            id=summary.id,
+            conversation_id=summary.conversation_id,
+            created_at=summary.created_at,
+        )
+        for summary in summaries
+    ]
 
 
 @router.get(

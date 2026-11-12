@@ -102,7 +102,8 @@ refuses a dirty `backend/` tree.
 
 ```bash
 make infra-deploy   # everything except the app and job (no image yet)
-make api-secrets    # creates jwt-secret in Key Vault if missing (never printed or overwritten)
+make api-secrets    # creates jwt-secret and sandbox-auth in Key Vault if missing (never printed or overwritten)
+make sandbox-secrets  # copies sandbox-auth (and model-key, once set) into the sandbox group
 make api-image      # ACR Tasks build of api:<sha>; API_BUILDER=docker builds locally instead
 make api-deploy     # creates the app and the job on that image
 make api-migrate    # alembic upgrade head in Azure
@@ -133,6 +134,12 @@ during the gap. `make api-logs` follows the app's console logs.
 - Secrets reach the app as Key Vault references (`apiKeyVaultSecrets` in
   `main.bicepparam`). A referenced secret must exist before `make api-deploy`,
   or the revision fails to start.
+- **Key Vault is the only place secrets are set.** Sandbox group secrets can't
+  reference it, so `make sandbox-secrets` copies them for the egress proxy:
+  `sandbox-auth` (group key `VALUE`, sent as `X-Sandbox-Auth`; the API checks the
+  same value as `API_SANDBOX_AUTH_SECRET`) and `model-key` (key `API_KEY`, set in
+  Key Vault by hand). To rotate one, change it in Key Vault, run
+  `make sandbox-secrets`, then restart the API revision.
 - `API_INTERNAL_BASE_URL` is the app's public URL: sandboxes reach `/internal`
   through it, because they cannot reach internal-only ingress.
 

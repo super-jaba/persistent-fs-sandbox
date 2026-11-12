@@ -45,6 +45,34 @@ api-run:
 api-dev:  # debug mode: docs enabled, auto-reload
 	API_DEBUG=true uv run --directory $(BACKEND_DIR) api
 
+# --- Sandbox runner (backend/apps/sandbox) ---------------------------------
+# Runs one turn locally against the stub API (scripts/spikes/stub_internal_api.py).
+# With ANTHROPIC_API_KEY set, the CLI gets its own config dir next to the
+# workspace, as in the sandbox. Without it, the CLI uses your Claude login, and the
+# transcript picks up your account's context (e.g. your email address).
+SANDBOX_IMAGE ?= agents-sandbox:dev
+STUB_STATE    ?= /tmp/stub-conversation.json
+STUB_TURN     ?= /tmp/stub-turn.json
+
+.PHONY: sandbox-run sandbox-stub-api sandbox-image
+
+sandbox-run:  # make sandbox-run spec=/tmp/stub-turn.json workspace=/tmp/ws
+	@test -n "$(spec)" -a -n "$(workspace)" || { echo 'Usage: make sandbox-run spec=<turn.json> workspace=<dir>'; exit 1; }
+	@test -n "$$ANTHROPIC_API_KEY" || echo "ANTHROPIC_API_KEY is not set: using your Claude login (account context leaks into the transcript)"
+	@mkdir -p $(workspace)
+	$(if $(ANTHROPIC_API_KEY),CLAUDE_CONFIG_DIR=$(abspath $(workspace)).claude-config) \
+		RUNNER_WORKSPACE_DIR=$(abspath $(workspace)) \
+		uv run --directory $(BACKEND_DIR) runner $(abspath $(spec))
+
+sandbox-stub-api:  # make sandbox-stub-api prompt="..." [args="--conflict"]
+	@test -n "$(prompt)" || { echo 'Usage: make sandbox-stub-api prompt="<message>" [args="..."]'; exit 1; }
+	uv run --directory $(BACKEND_DIR) python ../scripts/spikes/stub_internal_api.py \
+		--state $(STUB_STATE) --turn-json $(STUB_TURN) --prompt "$(prompt)" $(args)
+
+sandbox-image:  # make sandbox-image [platform=linux/amd64] (context: backend/)
+	docker build $(if $(platform),--platform $(platform)) \
+		-f $(BACKEND_DIR)/apps/sandbox/Dockerfile -t $(SANDBOX_IMAGE) $(BACKEND_DIR)
+
 # --- Database migrations (see backend/.claude/skills/alembic-migrations) -----
 # One migration per branch; regenerate rather than hand-edit.
 ALEMBIC := uv run --directory $(BACKEND_DIR) alembic
@@ -139,10 +167,11 @@ INFRA_OUTPUT     = $(shell az deployment group show --resource-group $(INFRA_RG)
 API_TAG         ?= $(shell git rev-parse --short HEAD)
 # acr (ACR Tasks, builds in Azure) or docker (local buildx for linux/amd64).
 API_BUILDER     ?= acr
-API_SECRETS     ?= jwt-secret
+# Generated secrets. model-key (the Anthropic key) is set in Key Vault by hand.
+API_SECRETS     ?= jwt-secret sandbox-auth
 API_NEW_IMAGE    = $(call INFRA_OUTPUT,registryLoginServer)/api:$(API_TAG)
 
-.PHONY: api-secrets api-image api-migrate api-deploy api-url api-logs
+.PHONY: api-secrets sandbox-secrets api-image api-migrate api-deploy api-url api-logs
 
 api-secrets:  # create missing API secrets in Key Vault; never prints or overwrites one
 	@vault=$(call INFRA_OUTPUT,keyVaultName); \
@@ -156,6 +185,14 @@ api-secrets:  # create missing API secrets in Key Vault; never prints or overwri
 			echo "$$name: created"; \
 		fi; \
 	done
+
+# Group secrets can't reference Key Vault, so the egress proxy gets a copy.
+# Rerun after changing sandbox-auth or model-key in Key Vault.
+sandbox-secrets:  # copy sandbox-auth and model-key from Key Vault into the sandbox group
+	uv run --directory $(BACKEND_DIR) python -I ../$(INFRA_DIR)/scripts/sync_sandbox_secrets.py \
+		"$$(az account show --query id -o tsv)" $(call INFRA_OUTPUT,keyVaultName) \
+		$(call INFRA_OUTPUT,sandboxResourceGroup) $(call INFRA_OUTPUT,sandboxGroupName) \
+		$(call INFRA_OUTPUT,sandboxLocation)
 
 api-image:  # build and push <registry>/api:<git sha> from a clean backend/ tree
 	@test -z "$$(git status --porcelain -- backend)" || { echo "backend/ has uncommitted changes; commit first so the tag matches the code."; exit 1; }

@@ -1,9 +1,10 @@
-# Keep local environments and secrets (.env files) out of images.
+# Build context for the images in apps/*/Dockerfile. Keeps local environments,
+# secrets (.env files) and tooling out of images.
 **/.venv
-**/.env
 **/__pycache__
 **/.pytest_cache
 **/.ruff_cache
+**/.env
 **/tests
 **/.claude
 **/Dockerfile

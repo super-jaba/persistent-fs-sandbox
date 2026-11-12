@@ -51,7 +51,9 @@ param postgresSettings = {
 }
 
 // API env vars read from Key Vault; `make api-secrets` creates missing secrets.
-// Add { env: 'API_SANDBOX_AUTH_SECRET', secret: 'sandbox-auth' } with the egress proxy.
+// sandbox-auth is also copied to the sandbox group (`make sandbox-secrets`), where
+// the egress proxy reads it to add X-Sandbox-Auth.
 param apiKeyVaultSecrets = [
   { env: 'API_JWT_SECRET', secret: 'jwt-secret' }
+  { env: 'API_SANDBOX_AUTH_SECRET', secret: 'sandbox-auth' }
 ]

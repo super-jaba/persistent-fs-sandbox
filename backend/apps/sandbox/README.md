@@ -1,0 +1,76 @@
+# sandbox
+
+The turn runner, baked into the sandbox image. One sandbox runs one turn: the API writes `turn.json` (`agent_protocol.TurnSpec`) to the sandbox's local disk and starts `runner <turn.json>`. The runner:
+
+1. resumes the conversation's Claude session from the API (`GET /internal/sessions/{id}/entries`), unless it is the first turn;
+2. runs the Claude Agent SDK on the prompt in `/workspace` (the workspace's blob container), under `timeout_s`;
+3. ships the CLI's transcript to the API at save points and waits for each ack;
+4. reports the result (`POST /internal/turns/{id}/complete`) and exits.
+
+It never imports `core` and holds no secrets. The egress proxy adds the Anthropic key and `X-Sandbox-Auth`; the runner sends only the turn's bearer token.
+
+## Modules
+
+| Module | Role |
+| --- | --- |
+| `main.py` | Entry point (`runner`): reads config and spec, runs the turn, sets the exit code |
+| `turn.py` | Orchestration: SDK options, message loop, timeout, final flush, result |
+| `client.py` | `ApiClient`, the httpx client for the API's `/internal` routes: response policy and retries |
+| `store.py` | `LoadOnlyStore`: SDK `SessionStore` that only loads (resume); `append()` is a no-op |
+| `shipper.py` | `TranscriptShipper`: sends unacknowledged transcript lines, in batches of up to 8 MiB |
+| `hooks.py` | Save-point hooks and the background-Bash guard |
+| `state.py` | `TurnState`: the turn's first failure, shared by the hooks and the loop |
+| `prompt.py` | Text appended to Claude Code's system prompt |
+
+## Save points
+
+The CLI writes its transcript asynchronously, about 0.1 s behind the hooks, and writes a tool's result only after `PostToolUse` returns. So:
+
+- `PreToolUse` on `Bash|Write|Edit|NotebookEdit` waits (up to 5 s) until the assistant message with the call is in the file, then ships everything up to it. A decision is saved before it runs, and so is every earlier tool result.
+- `PostToolUse`, `PostToolUseFailure` and `Stop` ship what is there without waiting. That is the step before; they also keep the turn's `last_seen_at` fresh.
+- After the result message, a final flush waits for the last assistant message, then the runner reports.
+
+If a save fails, the hook denies the tool and returns `continue: false`; the CLI ends the turn and the runner reports `failed (log_unavailable)`. A 409 means the turn is no longer running: the runner stops without reporting.
+
+## Exit codes
+
+| Code | Meaning |
+| --- | --- |
+| 0 | Completed and reported |
+| 1 | Failed (`log_unavailable`, `history_unavailable`, `timeout` or `error`) and reported |
+| 2 | Superseded: the API answered 409; nothing reported |
+| 3 | Couldn't report the result (or couldn't read `turn.json`) |
+
+## Settings
+
+`RUNNER_`-prefixed env vars; the turn itself comes from `turn.json`.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `RUNNER_WORKSPACE_DIR` | `/workspace` | The agent's working directory. Must be the same for every turn of a conversation (the transcript's project key comes from it) |
+| `RUNNER_SAVE_RETRY_S` | `30` | How long a failing API call is retried (5xx, 429, timeouts, network) |
+| `RUNNER_REQUEST_TIMEOUT_S` | `30` | Timeout of each HTTP request |
+| `RUNNER_HOOK_TIMEOUT_S` | `90` | The CLI's timeout per hook. Must exceed the two above combined: a hook that times out is skipped, and the save point with it |
+| `RUNNER_LOG_LEVEL` | `INFO` | Log level (logs go to stderr) |
+| `RUNNER_SANDBOX_AUTH` | unset | `X-Sandbox-Auth` to send yourself, only outside a sandbox (against the real API, set it to `API_SANDBOX_AUTH_SECRET`). In a sandbox the egress proxy adds the header |
+
+The image sets the CLI environment (`ANTHROPIC_API_KEY=placeholder`, telemetry and auto-update off, `BASH_MAX_TIMEOUT_MS=600000`, the system CA bundle for Python and the CLI); see the `Dockerfile`.
+
+## Tools
+
+`Task`/`Agent` (subagent transcripts aren't shipped), `WebSearch` (runs on Anthropic's side, bypassing egress) and `WebFetch` are disallowed. Background Bash is denied. MCP servers are off, including a logged-in account's claude.ai connectors. Everything the agent's scripts use is in the image (pandas, openpyxl, python-docx, pdfplumber, pymupdf, poppler-utils); there is no pip at runtime. LibreOffice isn't installed, so DOCX can't be rendered to PDF or images.
+
+## Running locally
+
+Against the stub of the `/internal` routes, from the repo root:
+
+```sh
+make sandbox-stub-api prompt="Build an XLSX from uploads/report.pdf"   # writes /tmp/stub-turn.json
+make sandbox-run spec=/tmp/stub-turn.json workspace=/tmp/ws            # another terminal
+```
+
+Restart the stub with the same state (`STUB_STATE`) for the next turn: it then resumes the session. The stub's `--fail-entries-after N`, `--conflict` and `--empty-history` switches exercise the failure paths.
+
+Set `ANTHROPIC_API_KEY` for local runs: `sandbox-run` then gives the CLI its own config dir, as in the sandbox. Without a key, the CLI falls back to your Claude login, and your account's context (your email address, for one) ends up in the transcript.
+
+Image: `make sandbox-image` builds `agents-sandbox:dev` for the local platform; add `platform=linux/amd64` for ACA Sandboxes.

@@ -104,3 +104,14 @@ MISSING_FIELD_DETAIL = [
         "msg": "Field required",
     }
 ]
+
+# The 401 of every route that takes ``CurrentUser``, for ``responses=``.
+UNAUTHORIZED_RESPONSE = error_response(
+    "The access token is missing, invalid or expired, or its account no longer "
+    "exists. Sign in again to get a new token.",
+    examples={
+        "Missing token": "Not authenticated",
+        "Invalid or expired token": "Invalid or expired token.",
+    },
+    headers=UNAUTHORIZED_HEADERS,
+)

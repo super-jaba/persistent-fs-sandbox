@@ -34,10 +34,36 @@ unconfigured). Core actions log writes at INFO and reads at DEBUG.
 - Tokens are HS256 JWTs signed with `API_JWT_SECRET`, valid for
   `API_JWT_TTL_MINUTES`. User creation and lookup live in `core.users`.
 
+## Chat
+
+- `POST /conversations` creates a conversation with its own workspace (container
+  and volume created at once, so files can be uploaded before the first message).
+  `GET /workspaces` lists a user's workspaces with their `conversation_id`.
+- `POST /conversations/{id}/turns {prompt}` records the message as a `starting`
+  turn (`202`; `409` while another turn is active). Launching it is not wired up
+  yet, so for now the turn stays `starting`.
+- `GET /conversations/{id}` (with `active_turn`), `GET /turns/{id}` and
+  `GET /conversations/{id}/messages?after_seq=&limit=` read state and history.
+
+## Internal routes (runner)
+
+`src/api/routers/internal.py` serves the routes in `agent_protocol.routes` to a
+turn's runner; they are left out of the OpenAPI docs. Each call needs:
+
+- `X-Sandbox-Auth: <API_SANDBOX_AUTH_SECRET>`. In Azure the sandbox egress proxy
+  adds it from the sandbox group secret `sandbox-auth`, which must hold the same
+  value; outside a sandbox the caller sends it itself. Missing or wrong → 401.
+- `Authorization: Bearer <turn token>`, the token `set_turn_running` issued for the
+  turn. Missing → 401; not the token of that turn or session → 403.
+
+A turn that is no longer running gets 409, and the runner must stop. Entries of
+a session other than the conversation's get 422; the runner reports the turn failed. The events
+route checks the token but drops the events until streaming exists.
+
 ## Deploying
 
 `Dockerfile` (build context `backend/`) builds the image Azure runs, for both the
 API and the migration job (`alembic upgrade head`). In Azure the API signs in to
 Postgres with Entra tokens (`API_DATABASE_ENTRA_AUTH=true`) and reads
-`API_JWT_SECRET` from Key Vault. Build, migrate and deploy with the `make api-*`
+`API_JWT_SECRET` and `API_SANDBOX_AUTH_SECRET` from Key Vault. Build, migrate and deploy with the `make api-*`
 targets; see "Deploying the API" in `infra/azure/README.md`.

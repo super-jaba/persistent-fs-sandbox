@@ -4,9 +4,9 @@ version = "0.1.0"
 requires-python = ">=3.14"
 dependencies = [
     "agent-protocol",
-    "alembic>=1.16",
     "api",
     "core",
+    "sandbox",
 ]
 
 [tool.uv.workspace]
@@ -16,6 +16,7 @@ members = ["packages/*", "apps/*"]
 agent-protocol = { workspace = true }
 api = { workspace = true }
 core = { workspace = true }
+sandbox = { workspace = true }
 
 [tool.pyright]
 venvPath = "."

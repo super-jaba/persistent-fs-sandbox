@@ -12,8 +12,8 @@ ENV UV_COMPILE_BYTECODE=1 \
 
 WORKDIR /app
 COPY . .
-# The root project depends on api, core, agent-protocol and alembic.
-RUN uv sync --frozen --no-dev --no-editable
+# Only api and what it needs (core brings alembic); not the sandbox runner.
+RUN uv sync --frozen --no-dev --no-editable --package api
 
 
 FROM python:3.14-slim-trixie

@@ -19,7 +19,10 @@ Route templates are in `agent_protocol.routes`; both sides use them, so paths ca
 | 2xx | Saved; carry on |
 | 409 | Turn no longer running: this sandbox is a leftover. Stop at once, no retry |
 | 401 / 403 | A bug (token or proxy secret). Stop and report |
-| 5xx, timeout, network | Retry with backoff |
+| Other 4xx (e.g. 422, also for entries of another session) | Also a bug. Stop and report, no retry |
+| 5xx, 429, timeout, network | Retry with backoff |
+
+A 409 on `complete` after an attempt that may have reached the API (a timeout or 5xx once the request was sent) counts as success: that attempt most likely finished the turn and only its response was lost.
 
 **Guarantees**
 

@@ -8,6 +8,7 @@ authors = [
 ]
 requires-python = ">=3.14"
 dependencies = [
+    "agent-protocol",
     "core",
     "fastapi>=0.162.2",
     "pydantic-settings>=2.16.2",
@@ -24,6 +25,7 @@ build-backend = "uv_build"
 api = "api.main:main"
 
 [tool.uv.sources]
+agent-protocol = { workspace = true }
 core = { workspace = true }
 
 [tool.pyright]
