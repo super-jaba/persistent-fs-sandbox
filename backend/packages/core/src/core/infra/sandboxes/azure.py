@@ -287,20 +287,25 @@ class AzureSandboxes:
         )
 
     async def write_file(
-        self, sandbox_id: str, path: str, data: str | bytes, *, mode: str | None = None
+        self, sandbox_id: str, path: str, data: str | bytes, *, mode: int | None = None
     ) -> None:
         """Write a file to a Running sandbox's local disk, creating its directories.
+
+        The file is always owned by root, whatever user ``exec`` runs as, and the
+        sandbox's umask (022) applies to ``mode``.
 
         Args:
             sandbox_id: Sandbox ID.
             path: Absolute path inside the sandbox.
             data: File contents; str is written as UTF-8.
-            mode: Octal permission bits, e.g. ``"0600"``; the service's default if
+            mode: Permission bits, e.g. ``0o644``; the service's default (0644) if
                 None.
         """
+        # The service parses the mode as a decimal integer: "0600" gives 0o1130.
+        query_mode = None if mode is None else str(mode)
         sandbox_client = self._client.get_sandbox_client(sandbox_id)
         await self._throttle.call(
-            lambda: sandbox_client.write_file(path, data, mode=mode)
+            lambda: sandbox_client.write_file(path, data, mode=query_mode)
         )
 
     async def delete_sandbox(self, sandbox_id: str) -> None:
