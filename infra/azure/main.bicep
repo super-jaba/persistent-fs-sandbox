@@ -4,19 +4,39 @@
 // scoped to its own pre-created resource group. Dependencies flow one way and
 // are passed as parameters, so this file reads as the wiring diagram.
 //
-// Layers today:  shared (rg1) -> data (rg4), shared (rg1) -> compute (rg3)
-// Planned:       compute (rg3) -> app (rg2)
+// Layers: shared (rg1) -> data (rg4), shared (rg1) -> compute (rg3),
+//         shared + data + compute -> app (rg2)
 
 import { names, project } from 'common/naming.bicep'
-import { redisClusterSettings, sandboxGroupSettings } from 'common/types.bicep'
+import {
+  keyVaultEnvSecret
+  postgresServerSettings
+  redisClusterSettings
+  sandboxGroupSettings
+} from 'common/types.bicep'
 
 @description('Take-home slot letter, e.g. "h".')
 @minLength(1)
 @maxLength(1)
 param slot string
 
-@description('Region for shared resources (identities). eastus.')
+@description('Region for shared resources (identities, registry, Key Vault). eastus.')
 param sharedLocation string
+
+@description('Region for the Container Apps environment, API and migration job. eastus.')
+param appLocation string
+
+@description('Region for Postgres. Flexible Server: centralus only.')
+param postgresLocation string
+
+@description('Postgres size and version.')
+param postgresSettings postgresServerSettings
+
+@description('API image to run, e.g. "<registry>.azurecr.io/api:<sha>". Empty: no app or migration job yet. Passed by make (the running image by default); never set in main.bicepparam.')
+param apiImage string = ''
+
+@description('API env vars backed by Key Vault secrets (make api-secrets creates them).')
+param apiKeyVaultSecrets keyVaultEnvSecret[]
 
 @description('Region for workspace storage and Redis. Same region as the sandboxes (eastus2).')
 param storageLocation string
@@ -30,7 +50,7 @@ param developerPrincipalIds string[] = []
 @description('Azure Managed Redis size for live turn events.')
 param redisSettings redisClusterSettings
 
-@description('Object IDs of managed identities given Redis data access (the API identity, once it exists). Developers in developerPrincipalIds get it too.')
+@description('Object IDs of extra managed identities given Redis data access. The API identity and developerPrincipalIds always get it.')
 param redisDataPrincipalIds string[] = []
 
 @description('Region for the sandbox group. ACA Sandboxes: eastus2 only.')
@@ -39,7 +59,7 @@ param sandboxLocation string
 @description('Defaults for every sandbox in the group.')
 param sandboxSettings sandboxGroupSettings
 
-@description('Managed identities allowed to drive sandboxes. Add the API identity here once it exists.')
+@description('Extra managed identities allowed to drive sandboxes. The API identity always is.')
 param sandboxDataOwnerPrincipalIds string[] = []
 
 var n = names(slot)
@@ -54,6 +74,10 @@ module shared 'layers/shared.bicep' = {
   name: 'layer-shared'
   params: {
     identityName: n.sandboxIdentity
+    apiIdentityName: n.apiIdentity
+    registryName: n.registry
+    keyVaultName: n.keyVault
+    developerPrincipalIds: developerPrincipalIds
     location: sharedLocation
     tags: tags
   }
@@ -66,11 +90,21 @@ module data 'layers/data.bicep' = {
     accountName: n.workspaceStorage
     location: storageLocation
     corsOrigins: corsOrigins
-    blobContributorServicePrincipalIds: [shared.outputs.sandboxIdentityPrincipalId]
+    blobContributorServicePrincipalIds: [
+      shared.outputs.sandboxIdentityPrincipalId
+      shared.outputs.apiIdentityPrincipalId
+    ]
     blobContributorUserIds: developerPrincipalIds
     redisName: n.redis
     redisSettings: redisSettings
-    redisAccessObjectIds: concat(developerPrincipalIds, redisDataPrincipalIds)
+    redisAccessObjectIds: concat(developerPrincipalIds, [shared.outputs.apiIdentityPrincipalId], redisDataPrincipalIds)
+    postgresName: n.postgres
+    postgresLocation: postgresLocation
+    postgresSettings: postgresSettings
+    postgresAdmin: {
+      objectId: shared.outputs.apiIdentityPrincipalId
+      principalName: shared.outputs.apiIdentityName
+    }
     tags: tags
   }
 }
@@ -82,8 +116,39 @@ module compute 'layers/compute.bicep' = {
     sandboxGroupName: n.sandboxGroup
     location: sandboxLocation
     settings: sandboxSettings
-    dataOwnerPrincipalIds: sandboxDataOwnerPrincipalIds
+    dataOwnerPrincipalIds: concat([shared.outputs.apiIdentityPrincipalId], sandboxDataOwnerPrincipalIds)
     groupIdentityId: shared.outputs.sandboxIdentityId
+    tags: tags
+  }
+}
+
+module app 'layers/app.bicep' = {
+  name: 'layer-app'
+  scope: resourceGroup(n.resourceGroups.app)
+  params: {
+    location: appLocation
+    logAnalyticsName: n.logAnalytics
+    environmentName: n.appEnvironment
+    apiAppName: n.apiApp
+    migrateJobName: n.migrateJob
+    apiImage: apiImage
+    apiIdentityId: shared.outputs.apiIdentityId
+    apiIdentityName: shared.outputs.apiIdentityName
+    apiIdentityClientId: shared.outputs.apiIdentityClientId
+    registryLoginServer: shared.outputs.registryLoginServer
+    keyVaultUri: shared.outputs.keyVaultUri
+    keyVaultSecrets: apiKeyVaultSecrets
+    corsOrigins: corsOrigins
+    postgresHost: data.outputs.postgresHost
+    postgresDatabase: data.outputs.postgresDatabase
+    redisHost: data.outputs.redisHost
+    redisPort: data.outputs.redisPort
+    storageAccountName: data.outputs.workspaceStorageName
+    storageAccountId: data.outputs.workspaceStorageId
+    sandboxResourceGroup: n.resourceGroups.compute
+    sandboxGroupName: compute.outputs.sandboxGroupName
+    sandboxLocation: compute.outputs.location
+    sandboxIdentityId: shared.outputs.sandboxIdentityId
     tags: tags
   }
 }
@@ -98,3 +163,11 @@ output workspaceStorageId string = data.outputs.workspaceStorageId
 output workspaceBlobEndpoint string = data.outputs.workspaceBlobEndpoint
 output redisHost string = data.outputs.redisHost
 output redisPort int = data.outputs.redisPort
+output postgresHost string = data.outputs.postgresHost
+output registryName string = shared.outputs.registryName
+output registryLoginServer string = shared.outputs.registryLoginServer
+output keyVaultName string = shared.outputs.keyVaultName
+output appResourceGroup string = n.resourceGroups.app
+output apiAppName string = app.outputs.apiAppName
+output migrateJobName string = app.outputs.migrateJobName
+output apiUrl string = app.outputs.apiUrl

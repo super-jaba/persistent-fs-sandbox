@@ -1,0 +1,9 @@
+# Keep local environments and secrets (.env files) out of images.
+**/.venv
+**/.env
+**/__pycache__
+**/.pytest_cache
+**/.ruff_cache
+**/tests
+**/.claude
+**/Dockerfile

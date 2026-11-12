@@ -30,6 +30,9 @@ class Settings(BaseSettings):
             ``API_LOG_LEVEL=NONE`` (or ``OFF``) for None.
         DATABASE_URL: Async SQLAlchemy URL of the database, e.g.
             ``postgresql+asyncpg://app:app@localhost:5432/app``.
+        DATABASE_ENTRA_AUTH: Sign in to the database with Microsoft Entra tokens
+            instead of the URL's password (Azure Database for PostgreSQL). The URL's
+            user is then the Entra principal's name, e.g. the managed identity's.
         JWT_SECRET: Key that signs and verifies access tokens (HS256).
         JWT_TTL_MINUTES: How long an access token stays valid.
         AZURE: Workspace storage and sandbox group, from ``API_AZURE__``-prefixed
@@ -50,6 +53,7 @@ class Settings(BaseSettings):
     PORT: int = 8000
     LOG_LEVEL: LogLevel | None = "INFO"
     DATABASE_URL: str
+    DATABASE_ENTRA_AUTH: bool = False
     JWT_SECRET: SecretStr
     JWT_TTL_MINUTES: int = 60
     AZURE: AzureConfig

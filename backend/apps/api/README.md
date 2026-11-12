@@ -33,3 +33,11 @@ unconfigured). Core actions log writes at INFO and reads at DEBUG.
   `CurrentUser` from `api.auth.dependencies`; `GET /me` returns the current user.
 - Tokens are HS256 JWTs signed with `API_JWT_SECRET`, valid for
   `API_JWT_TTL_MINUTES`. User creation and lookup live in `core.users`.
+
+## Deploying
+
+`Dockerfile` (build context `backend/`) builds the image Azure runs, for both the
+API and the migration job (`alembic upgrade head`). In Azure the API signs in to
+Postgres with Entra tokens (`API_DATABASE_ENTRA_AUTH=true`) and reads
+`API_JWT_SECRET` from Key Vault. Build, migrate and deploy with the `make api-*`
+targets; see "Deploying the API" in `infra/azure/README.md`.

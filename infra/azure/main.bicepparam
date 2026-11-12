@@ -5,11 +5,14 @@ using 'main.bicep'
 param slot = 'h'
 
 // Region limits from Structured's sandbox handout:
-//   ACA Sandboxes -> eastus2 only; everything else eastus.
+//   ACA Sandboxes -> eastus2 only; Postgres -> centralus only; everything else eastus.
 //   Workspace storage sits next to the sandboxes that mount it; Redis next to both.
 param sharedLocation = 'eastus'
 param storageLocation = 'eastus2'
 param sandboxLocation = 'eastus2'
+// Container Apps were tested in eastus; Postgres Flexible Server is centralus only.
+param appLocation = 'eastus'
+param postgresLocation = 'centralus'
 
 // Browsers upload and download workspace files straight to Blob.
 param corsOrigins = ['http://localhost:3000']
@@ -38,3 +41,17 @@ param redisSettings = {
 }
 
 param redisDataPrincipalIds = []
+
+// Smallest burstable server (about $18/month with 32 GB). Same major version as infra/local.
+param postgresSettings = {
+  sku: 'Standard_B1ms'
+  tier: 'Burstable'
+  version: '18'
+  storageSizeGB: 32
+}
+
+// API env vars read from Key Vault; `make api-secrets` creates missing secrets.
+// Add { env: 'API_SANDBOX_AUTH_SECRET', secret: 'sandbox-auth' } with the egress proxy.
+param apiKeyVaultSecrets = [
+  { env: 'API_JWT_SECRET', secret: 'jwt-secret' }
+]

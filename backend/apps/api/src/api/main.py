@@ -37,7 +37,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
         async with (
             DatabaseSessionManager.from_url(
-                settings.DATABASE_URL, pool_pre_ping=True
+                settings.DATABASE_URL,
+                entra_auth=settings.DATABASE_ENTRA_AUTH,
+                pool_pre_ping=True,
             ) as db,
             open_azure_infra(settings.AZURE) as azure,
         ):

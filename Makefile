@@ -94,6 +94,15 @@ INFRA_ARGS       := --resource-group $(INFRA_RG) --name $(INFRA_DEPLOYMENT) \
 
 INFRA_SOURCES    := $(shell find $(INFRA_DIR) -name '*.bicep' -o -name '*.bicepparam')
 
+# Names fixed by common/naming.bicep (no random suffix).
+APP_RG          ?= slot-h-rg2
+API_APP         ?= ca-agents-api-h
+MIGRATE_JOB     ?= job-agents-migrate-h
+# The image the API runs now (empty before the first api-deploy). Infra deploys
+# pass it on, so they never roll the app back. Recursive: only queried when used.
+API_IMAGE       ?= $(shell az containerapp show --name $(API_APP) --resource-group $(APP_RG) \
+                     --query "properties.template.containers[0].image" -o tsv 2>/dev/null)
+
 .PHONY: infra-format infra-format-check infra-lint infra-whatif infra-deploy infra-outputs
 
 infra-format:
@@ -111,13 +120,61 @@ infra-lint: infra-format-check
 	az bicep lint --file $(INFRA_DIR)/main.bicep
 
 infra-whatif: infra-lint
-	az deployment group what-if $(INFRA_ARGS)
+	az deployment group what-if $(INFRA_ARGS) --parameters apiImage='$(API_IMAGE)'
 
 infra-deploy: infra-lint
-	az deployment group create $(INFRA_ARGS) --confirm-with-what-if
+	az deployment group create $(INFRA_ARGS) --parameters apiImage='$(API_IMAGE)' --confirm-with-what-if
 
 # Prints the deployment outputs the API needs (API_AZURE__*, API_REDIS_URL), as lines for backend/apps/api/.env.
 infra-outputs:
 	@az deployment group show --resource-group $(INFRA_RG) --name $(INFRA_DEPLOYMENT) \
 		--query properties.outputs -o json \
 	| python3 $(INFRA_DIR)/scripts/outputs_to_env.py "$$(az account show --query id -o tsv)"
+
+# --- API deployment (see "Deploying the API" in infra/azure/README.md) -------
+# Order for a release: api-image -> api-migrate -> api-deploy.
+# Registry and vault names carry a random suffix, so they come from the deployment.
+INFRA_OUTPUT     = $(shell az deployment group show --resource-group $(INFRA_RG) --name $(INFRA_DEPLOYMENT) \
+                     --query properties.outputs.$(1).value -o tsv)
+API_TAG         ?= $(shell git rev-parse --short HEAD)
+# acr (ACR Tasks, builds in Azure) or docker (local buildx for linux/amd64).
+API_BUILDER     ?= acr
+API_SECRETS     ?= jwt-secret
+API_NEW_IMAGE    = $(call INFRA_OUTPUT,registryLoginServer)/api:$(API_TAG)
+
+.PHONY: api-secrets api-image api-migrate api-deploy api-url api-logs
+
+api-secrets:  # create missing API secrets in Key Vault; never prints or overwrites one
+	@vault=$(call INFRA_OUTPUT,keyVaultName); \
+	for name in $(API_SECRETS); do \
+		if az keyvault secret show --vault-name $$vault --name $$name -o none 2>/dev/null; then \
+			echo "$$name: exists, kept"; \
+		else \
+			tmp=$$(mktemp) && trap 'rm -f "$$tmp"' EXIT && \
+			openssl rand -base64 48 | tr -d '\n' > "$$tmp" && \
+			az keyvault secret set --vault-name $$vault --name $$name --file "$$tmp" -o none && \
+			echo "$$name: created"; \
+		fi; \
+	done
+
+api-image:  # build and push <registry>/api:<git sha> from a clean backend/ tree
+	@test -z "$$(git status --porcelain -- backend)" || { echo "backend/ has uncommitted changes; commit first so the tag matches the code."; exit 1; }
+ifeq ($(API_BUILDER),docker)
+	az acr login --name $(call INFRA_OUTPUT,registryName)
+	docker buildx build --platform linux/amd64 -f backend/apps/api/Dockerfile -t $(API_NEW_IMAGE) --push backend
+else
+	az acr build --registry $(call INFRA_OUTPUT,registryName) --image api:$(API_TAG) \
+		--file apps/api/Dockerfile backend
+endif
+
+api-migrate:  # run alembic upgrade head in Azure from <registry>/api:<API_TAG>
+	$(INFRA_DIR)/scripts/api_migrate.sh $(MIGRATE_JOB) $(APP_RG) $(API_NEW_IMAGE)
+
+api-deploy:  # roll the app and the migration job to <registry>/api:<API_TAG>
+	$(MAKE) infra-deploy API_IMAGE=$(API_NEW_IMAGE)
+
+api-url:
+	@echo $(call INFRA_OUTPUT,apiUrl)
+
+api-logs:
+	az containerapp logs show --name $(API_APP) --resource-group $(APP_RG) --follow

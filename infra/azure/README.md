@@ -12,13 +12,20 @@ Bicep for the agent platform on the Structured take-home subscription.
 | Layer | Resource group | Resources | Region |
 |---|---|---|---|
 | shared | `slot-h-rg1` | User-assigned identity `id-agents-sandbox-h` (sandbox volume mounts) | eastus |
+| shared | `slot-h-rg1` | User-assigned identity `id-agents-api-h` (the API and its migration job) | eastus |
+| shared | `slot-h-rg1` | Container registry `cragentsh<suffix>` (Basic, admin user off): AcrPull for the API and sandbox identities | eastus |
+| shared | `slot-h-rg1` | Key Vault `kv-agents-h-<suffix>` (RBAC, purge protection off) for API secrets: Secrets User for the API identity, Secrets Officer for `developerPrincipalIds`. Secrets are created by `make api-secrets`, never by Bicep | eastus |
 | data | `slot-h-rg4` | Storage account `stagentswsh<suffix>` for workspace files: soft delete and versioning, CORS for signed links, Storage Blob Data Contributor for the sandbox identity and `developerPrincipalIds`; shared-key access off (use `--auth-mode login` with `az storage`) | eastus2 |
 | data | `slot-h-rg4` | Azure Managed Redis `redis-agents-h-<suffix>` (`Balanced_B0`, HA off) for live turn events: TLS on port 10000, `EnterpriseCluster`, no persistence, access keys off. Entra ID only: `developerPrincipalIds` and `redisDataPrincipalIds` get the `default` access policy | eastus2 |
-| compute | `slot-h-rg3` | ACA sandbox group `sbg-agents-h`, with the sandbox identity attached | eastus2 |
+| data | `slot-h-rg4` | Postgres flexible server `psql-agents-h-<suffix>` (B1ms, PostgreSQL 18, 32 GB, database `app`). Entra ID only, no password: the API identity is the Entra admin. Firewall allows Azure services (0.0.0.0) only | centralus |
+| compute | `slot-h-rg3` | ACA sandbox group `sbg-agents-h`, with the sandbox identity attached; SandboxGroup Data Owner for the API identity | eastus2 |
+| app | `slot-h-rg2` | Log Analytics `log-agents-h`, Container Apps environment `cae-agents-h`, API app `ca-agents-api-h` (public ingress, 1-3 replicas, never scaled to zero) and manual job `job-agents-migrate-h` (`alembic upgrade head`). The app and job exist only once an image is deployed | eastus |
 
-`rg1` also hosts the deployment record (`main.bicep` is deployed there).
-`rg2` is reserved for the app layer. `rg5` is scratch and is never touched by
-`main.bicep`.
+The API identity also gets Storage Blob Data Contributor on the workspace
+account and the Redis `default` access policy.
+
+`rg1` also hosts the deployment record (`main.bicep` is deployed there). `rg5`
+is scratch and is never touched by `main.bicep`.
 
 The app creates one blob container per workspace at runtime and mounts it into
 sandboxes as an `AzureBlobByo` volume; containers are not in Bicep.
@@ -42,7 +49,8 @@ From the repo root, after `az login`:
 make infra-lint     # compile + lint, no Azure calls
 make infra-whatif   # show what would change
 make infra-deploy   # what-if, confirm, deploy
-make infra-outputs  # print the API_AZURE__* lines for backend/apps/api/.env
+make infra-outputs  # print the API_AZURE__* and API_REDIS_URL lines for backend/apps/api/.env
+make api-url        # the deployed API's URL (see Deploying the API)
 ```
 
 Check the sandbox group after deploying:
@@ -66,8 +74,8 @@ The assignment budgets 6 GB per active session, with no container above 8 GB.
   design settles where the Claude Agent SDK runs (inside the sandbox or not).
 - VNet connection: add with ACR / private networking. The VNet subnet cannot
   be changed once set.
-- Add the API's managed identity to `sandboxDataOwnerPrincipalIds` and
-  `redisDataPrincipalIds` once it exists.
+- `sandboxDataOwnerPrincipalIds` and `redisDataPrincipalIds` are for extra
+  identities only; the API identity is wired in by `main.bicep`.
 
 ## Redis
 
@@ -83,3 +91,55 @@ Redis, which is retiring and closed to new customers.
 - High availability can be turned on later (`redisSettings.highAvailability`)
   but never off. The cluster cannot scale down either.
 - Check it: `az redisenterprise test-connection --name <name> -g slot-h-rg4 --auth entra`.
+
+## Deploying the API
+
+The API image (`backend/apps/api/Dockerfile`) runs both the API and the
+migration job. Tags are the git commit (`api:<sha>`), so `make api-image`
+refuses a dirty `backend/` tree.
+
+**First deploy**, in order:
+
+```bash
+make infra-deploy   # everything except the app and job (no image yet)
+make api-secrets    # creates jwt-secret in Key Vault if missing (never printed or overwritten)
+make api-image      # ACR Tasks build of api:<sha>; API_BUILDER=docker builds locally instead
+make api-deploy     # creates the app and the job on that image
+make api-migrate    # alembic upgrade head in Azure
+make api-url        # https://ca-agents-api-h.<env domain>
+```
+
+**Every release after that:** `make api-image`, `make api-migrate` (switches the
+job to the new image first, so the schema moves before the app does), then
+`make api-deploy`. Keep migrations additive, because the old app keeps serving
+during the gap. `make api-logs` follows the app's console logs.
+
+`make infra-deploy` passes the image the app is already running
+(`API_IMAGE`), so infra changes never roll the app back.
+
+**How the pieces connect:**
+
+- The app and the job run as `id-agents-api-h` (`AZURE_CLIENT_ID` is set), and
+  every Azure call uses `DefaultAzureCredential`: Blob, the sandbox group, Key
+  Vault references and the registry pull.
+- **Postgres is Entra only.** `API_DATABASE_URL` names the identity as the user
+  and has no password; with `API_DATABASE_ENTRA_AUTH=true` each new connection
+  sends a fresh token (`core.infra.database.use_entra_auth`). The identity is the
+  server's Entra admin, so it also owns migrations. That gives it more rights than
+  the app strictly needs, which is accepted for v1.
+- The Postgres firewall allows any Azure-hosted source (0.0.0.0), because
+  consumption Container Apps have no fixed outbound IP. Entra-only auth is the
+  guard. There is no rule for laptops; add one by hand (by exact IP) to use psql.
+- Secrets reach the app as Key Vault references (`apiKeyVaultSecrets` in
+  `main.bicepparam`). A referenced secret must exist before `make api-deploy`,
+  or the revision fails to start.
+- `API_INTERNAL_BASE_URL` is the app's public URL: sandboxes reach `/internal`
+  through it, because they cannot reach internal-only ingress.
+
+**Limits to know:**
+
+- The API (eastus) and Postgres (centralus) are about 25 ms apart, so every
+  query round trip pays that. Container Apps in centralus are untested.
+- ACA ingress cuts requests at 240 s: SSE clients reconnect with `Last-Event-ID`.
+- Right after the first deploy, the AcrPull grant can take minutes to apply. If
+  the first revision fails to pull, run `make api-deploy` again.
