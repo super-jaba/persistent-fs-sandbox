@@ -1,0 +1,37 @@
+[project]
+name = "sandbox"
+version = "0.1.0"
+description = "Turn runner baked into the agent sandbox image."
+readme = "README.md"
+authors = [
+    { name = "Pasha Kononov", email = "kononoffp@gmail.com" }
+]
+requires-python = ">=3.14"
+dependencies = [
+    "agent-protocol",
+    # Exact pin: the stored transcript format is internal to the bundled CLI, so
+    # check that saved sessions still resume before upgrading.
+    "claude-agent-sdk==0.2.179",
+    "httpx>=0.28",
+    "truststore>=0.10",
+    # Libraries the agent's own scripts use; there is no pip at runtime.
+    "openpyxl>=3.1",
+    "pandas>=2.3",
+    "pdfplumber>=0.11",
+    "pymupdf>=1.26",
+    "python-docx>=1.2",
+]
+
+[build-system]
+requires = ["uv_build>=0.13.7,<0.14.0"]
+build-backend = "uv_build"
+
+[project.scripts]
+runner = "sandbox.main:main"
+
+[tool.uv.sources]
+agent-protocol = { workspace = true }
+
+[tool.pyright]
+venvPath = "../.."
+venv = ".venv"
