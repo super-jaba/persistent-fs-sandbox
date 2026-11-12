@@ -40,7 +40,8 @@ class _RetryableStatus(Exception):
 class ApiClient:
     """Calls the ``/internal`` routes for one turn, with the turn's bearer token.
 
-    The egress proxy adds ``X-Sandbox-Auth``; the client never sends it. Responses
+    The egress proxy adds ``X-Sandbox-Auth``; the client sends it only when given
+    ``sandbox_auth`` (runs outside a sandbox). Responses
     follow ``agent_protocol.routes``: 2xx succeeds; 409 raises ``Superseded``; any
     other 4xx raises ``Rejected``; 5xx, 429, timeouts and network errors are retried
     with backoff for ``retry_s``, then raise ``ApiUnavailable``.
@@ -70,6 +71,7 @@ class ApiClient:
         token: str,
         retry_s: float,
         request_timeout_s: float,
+        sandbox_auth: str | None = None,
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
         """Create the client; use it as an async context manager to close it.
@@ -80,13 +82,18 @@ class ApiClient:
             token: The turn's bearer token, in plain text.
             retry_s: How long to keep retrying a failing call, in seconds.
             request_timeout_s: Read/write timeout of each single request.
+            sandbox_auth: ``X-Sandbox-Auth`` value to send yourself; None in a
+                sandbox, where the egress proxy adds it.
             transport: httpx transport to use instead of the network (tests).
         """
         self._turn_id = turn_id
         self._retry_s = retry_s
+        headers = {"Authorization": f"Bearer {token}"}
+        if sandbox_auth is not None:
+            headers["X-Sandbox-Auth"] = sandbox_auth
         self._http = httpx.AsyncClient(
             base_url=base_url,
-            headers={"Authorization": f"Bearer {token}"},
+            headers=headers,
             timeout=httpx.Timeout(request_timeout_s, connect=_CONNECT_TIMEOUT_S),
             verify=truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT),
             transport=transport,
