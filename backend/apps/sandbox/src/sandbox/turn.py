@@ -21,10 +21,10 @@ from claude_agent_sdk.types import HookEvent, SessionStore
 from agent_protocol import StopReason, TurnOutcome, TurnResult, TurnSpec
 
 from .client import ApiClient
-from .config import RunnerConfig
 from .errors import Superseded
 from .hooks import build_hooks
 from .prompt import SYSTEM_PROMPT_APPEND
+from .settings import Settings
 from .shipper import TranscriptShipper
 from .state import TurnState
 from .store import LoadOnlyStore
@@ -55,7 +55,7 @@ class ExitCode(IntEnum):
     UNREPORTED = 3  # couldn't report how the turn ended
 
 
-async def run_turn(spec: TurnSpec, config: RunnerConfig) -> ExitCode:
+async def run_turn(spec: TurnSpec, settings: Settings) -> ExitCode:
     """Run one turn of a conversation and report how it ended.
 
     Resumes the conversation's session from the API (unless this is its first
@@ -65,7 +65,7 @@ async def run_turn(spec: TurnSpec, config: RunnerConfig) -> ExitCode:
 
     Args:
         spec: The turn, as read from ``turn.json``.
-        config: Runner settings.
+        settings: Runner settings.
 
     Returns:
         How the runner should exit.
@@ -81,15 +81,17 @@ async def run_turn(spec: TurnSpec, config: RunnerConfig) -> ExitCode:
         base_url=str(spec.api_base_url),
         turn_id=spec.turn_id,
         token=spec.token.get_secret_value(),
-        retry_s=config.save_retry_s,
-        request_timeout_s=config.request_timeout_s,
-        sandbox_auth=config.sandbox_auth,
+        retry_s=settings.SAVE_RETRY_S,
+        request_timeout_s=settings.REQUEST_TIMEOUT_S,
+        sandbox_auth=(
+            settings.SANDBOX_AUTH.get_secret_value() if settings.SANDBOX_AUTH else None
+        ),
     ) as api:
         state = TurnState()
         shipper = TranscriptShipper(api)
         store = LoadOnlyStore(api) if spec.session_id is not None else None
-        hooks = build_hooks(shipper, state, timeout_s=config.hook_timeout_s)
-        sdk = ClaudeSDKClient(_options(spec, config, store, hooks))
+        hooks = build_hooks(shipper, state, timeout_s=settings.HOOK_TIMEOUT_S)
+        sdk = ClaudeSDKClient(_options(spec, settings, store, hooks))
 
         try:
             async with asyncio.timeout_at(deadline):
@@ -131,12 +133,12 @@ async def run_turn(spec: TurnSpec, config: RunnerConfig) -> ExitCode:
 
 def _options(
     spec: TurnSpec,
-    config: RunnerConfig,
+    settings: Settings,
     store: LoadOnlyStore | None,
     hooks: dict[HookEvent, list[HookMatcher]],
 ) -> ClaudeAgentOptions:
     return ClaudeAgentOptions(
-        cwd=config.workspace_dir,
+        cwd=settings.WORKSPACE_DIR,
         model=spec.model,
         max_turns=spec.max_turns,
         # The microVM is the security boundary.
