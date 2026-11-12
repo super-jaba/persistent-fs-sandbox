@@ -10,6 +10,10 @@ from redis_entraid.cred_provider import create_from_default_azure_credential
 
 # Token audience of Azure Managed Redis.
 REDIS_SCOPE = "https://redis.azure.com/.default"
+# Read timeout of every command. It must exceed the longest XREAD BLOCK
+# (``read_events``' ``block_ms``), or an idle stream times out instead of
+# returning nothing; redis-py's default is 5 s.
+SOCKET_TIMEOUT_S = 60.0
 
 
 @asynccontextmanager
@@ -55,6 +59,7 @@ async def open_redis(
         retry_on_error=[ConnectionError, TimeoutError],
         health_check_interval=30,
         socket_keepalive=True,
+        socket_timeout=SOCKET_TIMEOUT_S,
         **kwargs,
     )
     try:

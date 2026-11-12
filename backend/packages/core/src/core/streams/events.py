@@ -141,7 +141,8 @@ async def read_events(
         turn_id: Id of the turn.
         after: Stream id to resume after (the client's ``Last-Event-ID``); None
             starts from the beginning.
-        block_ms: Longest wait for new entries, in milliseconds.
+        block_ms: Longest wait for new entries, in milliseconds. Keep it below
+            the client's ``SOCKET_TIMEOUT_S``.
 
     Yields:
         Each entry in order, and None whenever ``block_ms`` passes with nothing
