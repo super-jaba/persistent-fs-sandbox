@@ -13,7 +13,8 @@ It never imports `core` and holds no secrets. The egress proxy adds the Anthropi
 
 | Module | Role |
 | --- | --- |
-| `main.py` | Entry point (`runner`): reads config and spec, runs the turn, sets the exit code |
+| `main.py` | Entry point (`runner`): reads settings and spec, runs the turn, sets the exit code |
+| `settings.py` | `Settings`: `RUNNER_`-prefixed env vars (pydantic-settings) |
 | `turn.py` | Orchestration: SDK options, message loop, timeout, final flush, result |
 | `client.py` | `ApiClient`, the httpx client for the API's `/internal` routes: response policy and retries |
 | `store.py` | `LoadOnlyStore`: SDK `SessionStore` that only loads (resume); `append()` is a no-op |
@@ -43,7 +44,7 @@ If a save fails, the hook denies the tool and returns `continue: false`; the CLI
 
 ## Settings
 
-`RUNNER_`-prefixed env vars; the turn itself comes from `turn.json`.
+`RUNNER_`-prefixed env vars (`sandbox.settings.Settings`); the turn itself comes from `turn.json`. Empty variables count as unset.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |

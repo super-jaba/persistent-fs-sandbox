@@ -13,6 +13,7 @@ dependencies = [
     # check that saved sessions still resume before upgrading.
     "claude-agent-sdk==0.2.179",
     "httpx>=0.28",
+    "pydantic-settings>=2.16.2",
     "truststore>=0.10",
     # Libraries the agent's own scripts use; there is no pip at runtime.
     "openpyxl>=3.1",

@@ -55,8 +55,8 @@ class ApiClient:
             base_url=str(spec.api_base_url),
             turn_id=spec.turn_id,
             token=spec.token.get_secret_value(),
-            retry_s=config.save_retry_s,
-            request_timeout_s=config.request_timeout_s,
+            retry_s=settings.SAVE_RETRY_S,
+            request_timeout_s=settings.REQUEST_TIMEOUT_S,
         ) as api:
             entries = await api.load_entries(spec.session_id)
             await api.post_entries(EntryBatch(session_id=sid, entries=new))
