@@ -8,7 +8,7 @@
 // Planned:       compute (rg3) -> app (rg2)
 
 import { names, project } from 'common/naming.bicep'
-import { sandboxGroupSettings } from 'common/types.bicep'
+import { redisClusterSettings, sandboxGroupSettings } from 'common/types.bicep'
 
 @description('Take-home slot letter, e.g. "h".')
 @minLength(1)
@@ -18,7 +18,7 @@ param slot string
 @description('Region for shared resources (identities). eastus.')
 param sharedLocation string
 
-@description('Region for workspace storage. Same region as the sandboxes (eastus2).')
+@description('Region for workspace storage and Redis. Same region as the sandboxes (eastus2).')
 param storageLocation string
 
 @description('Origins allowed to upload and download workspace files straight from Blob, e.g. ["http://localhost:3000"].')
@@ -26,6 +26,12 @@ param corsOrigins string[]
 
 @description('Object IDs of developers who run the API locally; granted Storage Blob Data Contributor. Not secrets.')
 param developerPrincipalIds string[] = []
+
+@description('Azure Managed Redis size for live turn events.')
+param redisSettings redisClusterSettings
+
+@description('Object IDs of managed identities given Redis data access (the API identity, once it exists). Developers in developerPrincipalIds get it too.')
+param redisDataPrincipalIds string[] = []
 
 @description('Region for the sandbox group. ACA Sandboxes: eastus2 only.')
 param sandboxLocation string
@@ -62,6 +68,9 @@ module data 'layers/data.bicep' = {
     corsOrigins: corsOrigins
     blobContributorServicePrincipalIds: [shared.outputs.sandboxIdentityPrincipalId]
     blobContributorUserIds: developerPrincipalIds
+    redisName: n.redis
+    redisSettings: redisSettings
+    redisAccessObjectIds: concat(developerPrincipalIds, redisDataPrincipalIds)
     tags: tags
   }
 }
@@ -87,3 +96,5 @@ output sandboxIdentityId string = shared.outputs.sandboxIdentityId
 output workspaceStorageName string = data.outputs.workspaceStorageName
 output workspaceStorageId string = data.outputs.workspaceStorageId
 output workspaceBlobEndpoint string = data.outputs.workspaceBlobEndpoint
+output redisHost string = data.outputs.redisHost
+output redisPort int = data.outputs.redisPort

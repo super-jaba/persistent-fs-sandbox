@@ -13,6 +13,7 @@ Bicep for the agent platform on the Structured take-home subscription.
 |---|---|---|---|
 | shared | `slot-h-rg1` | User-assigned identity `id-agents-sandbox-h` (sandbox volume mounts) | eastus |
 | data | `slot-h-rg4` | Storage account `stagentswsh<suffix>` for workspace files: soft delete and versioning, CORS for signed links, Storage Blob Data Contributor for the sandbox identity and `developerPrincipalIds`; shared-key access off (use `--auth-mode login` with `az storage`) | eastus2 |
+| data | `slot-h-rg4` | Azure Managed Redis `redis-agents-h-<suffix>` (`Balanced_B0`, HA off) for live turn events: TLS on port 10000, `EnterpriseCluster`, no persistence, access keys off. Entra ID only: `developerPrincipalIds` and `redisDataPrincipalIds` get the `default` access policy | eastus2 |
 | compute | `slot-h-rg3` | ACA sandbox group `sbg-agents-h`, with the sandbox identity attached | eastus2 |
 
 `rg1` also hosts the deployment record (`main.bicep` is deployed there).
@@ -65,4 +66,20 @@ The assignment budgets 6 GB per active session, with no container above 8 GB.
   design settles where the Claude Agent SDK runs (inside the sandbox or not).
 - VNet connection: add with ACR / private networking. The VNet subnet cannot
   be changed once set.
-- Add the API's managed identity to `sandboxDataOwnerPrincipalIds` once it exists.
+- Add the API's managed identity to `sandboxDataOwnerPrincipalIds` and
+  `redisDataPrincipalIds` once it exists.
+
+## Redis
+
+Azure Managed Redis (`Microsoft.Cache/redisEnterprise`), not Azure Cache for
+Redis, which is retiring and closed to new customers.
+
+- Connect with TLS to `<host>:10000` (`make infra-outputs` prints `API_REDIS_URL`).
+  The username is the caller's Entra object ID and the password an Entra token for
+  `https://redis.azure.com/.default`, refreshed before it expires (`redis-entraid`
+  in Python). Locally the token comes from `az login`.
+- Access policy assignments are Redis data access, not Azure RBAC, so the
+  allowed-role list does not apply to them.
+- High availability can be turned on later (`redisSettings.highAvailability`)
+  but never off. The cluster cannot scale down either.
+- Check it: `az redisenterprise test-connection --name <name> -g slot-h-rg4 --auth entra`.
