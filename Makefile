@@ -45,6 +45,40 @@ api-run:
 api-dev:  # debug mode: docs enabled, auto-reload
 	API_DEBUG=true uv run --directory $(BACKEND_DIR) api
 
+# --- Web frontend (frontend/, see frontend/README.md) ----------------------
+WEB_DIR := frontend
+WEB_NPM := npm --prefix $(WEB_DIR)
+
+.PHONY: web-install web-dev web-build web-format web-lint web-test web-types
+
+web-install:
+	$(WEB_NPM) ci
+
+web-dev:  # http://localhost:3000, proxying /api to the API on :8000 (make api-dev)
+	$(WEB_NPM) run dev
+
+web-build:  # static build in frontend/dist
+	$(WEB_NPM) run build
+
+web-format:
+	$(WEB_NPM) run format
+
+web-lint:  # oxlint, tsc and prettier --check
+	$(WEB_NPM) run lint
+
+web-test:
+	$(WEB_NPM) test
+
+# Types for frontend/src/api/schema.d.ts. From the API code by default; pass
+# openapi=<url or file> to use another schema, e.g. http://localhost:8000/openapi.json.
+web-types:
+	@tmp=$$(mktemp -d) && trap 'rm -rf "$$tmp"' EXIT && \
+	if [ -n "$(openapi)" ]; then src="$(openapi)"; else \
+		uv run --directory $(BACKEND_DIR) python -I ../$(WEB_DIR)/scripts/dump_openapi.py > "$$tmp/openapi.json" && \
+		src="$$tmp/openapi.json"; \
+	fi && \
+	cd $(WEB_DIR) && npx -y openapi-typescript@7 "$$src" -o src/api/schema.d.ts
+
 # --- Sandbox runner (backend/apps/sandbox) ---------------------------------
 # Runs one turn locally against the stub API (scripts/spikes/stub_internal_api.py).
 # With ANTHROPIC_API_KEY set, the CLI gets its own config dir next to the

@@ -1,0 +1,49 @@
+/* Design tokens from the "Agent workspace UI" canvas. */
+:root {
+  --font-sans: Inter, system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  /* Surfaces */
+  --color-page: #f7f7f5;
+  --color-surface: #ffffff;
+  --color-sunken: #f0f0ec;
+  --color-divider: #f1f1ed;
+  --color-border: #e4e4e0;
+  --color-border-strong: #d4d4cf;
+  --color-border-dashed: #b8b8b2;
+
+  /* Text */
+  --color-text: #1a1a1a;
+  --color-text-muted: #5f5f5a;
+  --color-text-faint: #b8b8b2;
+
+  /* Accent */
+  --color-accent: #2f5bd3;
+  --color-accent-hover: #1f3f99;
+  --color-accent-disabled: #c9d3ee;
+  --color-accent-soft: #eef3ff;
+  --color-user-bubble: #e8edf9;
+
+  /* Status */
+  --color-success: #1f7a4d;
+  --color-danger: #b42318;
+  --color-danger-soft: #fef3f2;
+  --color-warning-text: #8a4100;
+  --color-warning-border: #f0c27a;
+  --color-warning-strong: #b45309;
+  --color-warning-dot: #d97706;
+  --color-warning-soft: #fff4e5;
+
+  /* Code */
+  --color-code-bg: #16181d;
+  --color-code-text: #e6e6e6;
+
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 10px;
+  --radius-xl: 12px;
+
+  --header-height: 56px;
+  --shadow-raised: 0 1px 2px rgba(0, 0, 0, 0.08);
+  --focus-ring: 0 0 0 3px rgba(47, 91, 211, 0.3);
+}
