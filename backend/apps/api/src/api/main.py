@@ -8,6 +8,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from core.conversations import TurnLaunchConfig
 from core.infra.azure import open_azure_infra
 from core.infra.database import DatabaseSessionManager
+from core.infra.redis import open_redis
 from core.logs import configure_logging
 
 from .launcher import TurnLauncher
@@ -25,8 +26,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     Returns:
         The configured app with CORS set up and every router included. A database
         session manager for ``settings.DATABASE_URL`` lives on ``app.state.db``, and
-        the Azure clients for ``settings.AZURE`` on ``app.state.azure`` and the
-        turn launcher on ``app.state.launcher``, while the app runs. Logging is
+        the Azure clients for ``settings.AZURE`` on ``app.state.azure``, the Redis
+        client on ``app.state.redis`` and the turn launcher on
+        ``app.state.launcher``, while the app runs. Logging is
         configured from ``settings.LOG_LEVEL``. The OpenAPI schema and docs are
         served only when ``settings.DEBUG`` is true.
     """
@@ -45,12 +47,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 pool_pre_ping=True,
             ) as db,
             open_azure_infra(settings.AZURE) as azure,
+            open_redis(
+                settings.REDIS_URL, entra_auth=settings.REDIS_ENTRA_AUTH
+            ) as redis,
         ):
             app.state.db = db
             app.state.azure = azure
+            app.state.redis = redis
             app.state.launcher = TurnLauncher(
                 db,
                 azure,
+                redis,
                 _launch_config(settings),
                 concurrency=settings.LAUNCH_CONCURRENCY,
             )

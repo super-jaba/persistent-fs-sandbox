@@ -18,8 +18,10 @@ from agent_protocol import (
     SESSION_ENTRIES,
     TURN_COMPLETE,
     TURN_ENTRIES,
+    TURN_EVENTS,
     EntryAck,
     EntryBatch,
+    EventBatch,
     TurnResult,
 )
 
@@ -31,6 +33,8 @@ logger = logging.getLogger(__name__)
 _FIRST_DELAY_S = 0.5
 _MAX_DELAY_S = 8.0
 _CONNECT_TIMEOUT_S = 10.0
+# Live events are a preview: a slow POST is dropped rather than waited for.
+_EVENTS_TIMEOUT_S = 5.0
 
 
 class _RetryableStatus(Exception):
@@ -165,6 +169,32 @@ class ApiClient:
             return EntryAck.model_validate_json(response.content)
 
         return await self._retrying("save entries", attempt)
+
+    async def post_events(self, batch: EventBatch) -> None:
+        """Send a batch of live events once, without retrying.
+
+        The caller keeps the batch and tries again later; the API drops events it
+        already has, so a resend is harmless.
+
+        Args:
+            batch: Events in ``seq`` order.
+
+        Raises:
+            Superseded: The turn is no longer running.
+            Rejected: The API refused the request (4xx other than 409).
+            httpx.HTTPError: Network error or timeout.
+            RunnerError: The API answered 5xx or 429.
+        """
+        response = await self._http.post(
+            TURN_EVENTS.format(turn_id=self._turn_id),
+            content=batch.model_dump_json(),
+            headers={"Content-Type": "application/json"},
+            timeout=_EVENTS_TIMEOUT_S,
+        )
+        try:
+            _raise_for_status(response)
+        except _RetryableStatus as exc:
+            raise RunnerError(str(exc)) from exc
 
     async def complete(self, result: TurnResult) -> None:
         """Report how the turn ended.

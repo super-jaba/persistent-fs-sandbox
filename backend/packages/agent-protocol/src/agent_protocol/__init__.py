@@ -2,6 +2,7 @@
 
 from .entries import MAX_ENTRY_BATCH_BYTES, EntryAck, EntryBatch
 from .events import (
+    MAX_TOOL_RESULT_CHARS,
     Event,
     EventBatch,
     Gap,
@@ -23,6 +24,7 @@ from .turns import DEFAULT_MODEL, StopReason, TurnOutcome, TurnResult, TurnSpec
 __all__ = [
     "DEFAULT_MODEL",
     "MAX_ENTRY_BATCH_BYTES",
+    "MAX_TOOL_RESULT_CHARS",
     "NDJSON_MEDIA_TYPE",
     "SESSION_ENTRIES",
     "TURN_COMPLETE",

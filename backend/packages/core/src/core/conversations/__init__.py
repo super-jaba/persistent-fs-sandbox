@@ -29,6 +29,7 @@ from .errors import (
     TurnNotFoundError,
 )
 from .launch import TurnLaunchConfig, launch_turn, release_turn_sandbox
+from .live import announce_turn_end, announce_turn_running, authorize_turn_events
 from .models import Message
 
 __all__ = [
@@ -46,6 +47,9 @@ __all__ = [
     "TurnLaunchError",
     "TurnNotActiveError",
     "TurnNotFoundError",
+    "announce_turn_end",
+    "announce_turn_running",
+    "authorize_turn_events",
     "check_turn_token",
     "complete_turn",
     "create_conversation",
