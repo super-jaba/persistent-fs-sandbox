@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from urllib.parse import urlsplit
 
 from pydantic import SecretStr
+from redis.asyncio import Redis
 
 from agent_protocol import DEFAULT_MODEL, TurnSpec
 from core.infra.azure import AzureInfra
@@ -20,6 +21,7 @@ from core.workspaces import ensure_workspace_storage
 
 from .actions import fail_turn, set_turn_running
 from .errors import TurnLaunchError, TurnNotActiveError
+from .live import announce_turn_end, announce_turn_running
 
 logger = logging.getLogger(__name__)
 
@@ -55,6 +57,7 @@ class TurnLaunchConfig:
 async def launch_turn(
     db: DatabaseSessionManager,
     infra: AzureInfra,
+    redis: Redis,
     *,
     turn_id: uuid.UUID,
     config: TurnLaunchConfig,
@@ -66,17 +69,20 @@ async def launch_turn(
        is gone: two sandboxes mounting one blob volume could corrupt files.
     3. Creates the sandbox: the workspace volume at ``/workspace``, the turn
        egress policy, labels ``{workspace, turn}``.
-    4. Moves the turn to ``running``, which issues the runner's token.
+    4. Moves the turn to ``running``, which issues the runner's token; caches the
+       token for the live events route and publishes ``turn_status: running``.
     5. Writes ``turn.json`` to the sandbox's local disk (not the volume) and starts
        the runner detached, as the ``agent`` user.
 
-    Any failure ends the turn as ``failed`` (``error``) and deletes its sandbox; the
-    reason goes to the log only. Opens its own sessions, since it commits between
-    Azure calls; run it as a background task after ``start_turn`` commits.
+    Any failure ends the turn as ``failed`` (``error``), publishes that, and deletes
+    its sandbox; the reason goes to the log only. Opens its own sessions, since it
+    commits between Azure calls; run it as a background task after ``start_turn``
+    commits.
 
     Args:
         db: Database to open sessions on.
         infra: Azure clients.
+        redis: Redis client for the turn's live events.
         turn_id: Id of the turn, as ``start_turn`` created it.
         config: How turns are run.
 
@@ -98,7 +104,10 @@ async def launch_turn(
             )
         except Exception:
             logger.exception("Couldn't prepare the workspace of turn %s", turn_id)
-            await fail_turn(session, turn_id=turn_id, stop_reason=TurnStopReason.ERROR)
+            if await fail_turn(
+                session, turn_id=turn_id, stop_reason=TurnStopReason.ERROR
+            ):
+                await announce_turn_end(redis, turn_id, TurnStatus.FAILED)
             return None
         volume, workspace_labels = workspace.storage_name, workspace.sandbox_labels
 
@@ -118,6 +127,7 @@ async def launch_turn(
             turn, token = await set_turn_running(
                 session, turn_id=turn_id, sandbox_id=ref.id
             )
+        await announce_turn_running(redis, turn)
         spec = TurnSpec(
             turn_id=turn_id,
             conversation_id=turn.conversation_id,
@@ -146,7 +156,11 @@ async def launch_turn(
     except Exception:
         logger.exception("Couldn't launch turn %s", turn_id)
         async with db.session() as session:
-            await fail_turn(session, turn_id=turn_id, stop_reason=TurnStopReason.ERROR)
+            failed = await fail_turn(
+                session, turn_id=turn_id, stop_reason=TurnStopReason.ERROR
+            )
+        if failed:
+            await announce_turn_end(redis, turn_id, TurnStatus.FAILED)
         await release_turn_sandbox(infra, turn_id=turn_id, sandbox_id=sandbox_id)
         return None
     logger.info(

@@ -22,6 +22,7 @@ from agent_protocol import StopReason, TurnOutcome, TurnResult, TurnSpec
 
 from .client import ApiClient
 from .errors import Superseded
+from .events import LiveEvents
 from .hooks import build_hooks
 from .prompt import SYSTEM_PROMPT_APPEND
 from .settings import Settings
@@ -44,6 +45,13 @@ _STOP_GRACE_S = 15.0
 _INTERRUPT_TIMEOUT_S = 10.0
 # How long the final flush waits for the last assistant message to be written.
 _FINAL_WAIT_S = 5.0
+# CLI environment on top of the image's. Fine-grained tool streaming makes the API
+# stream a tool's input as the model writes it; otherwise a long Write or Bash
+# input can arrive in one piece once complete, and the UI can't show it growing.
+_CLI_ENV = {
+    "ENABLE_CLAUDEAI_MCP_SERVERS": "false",
+    "CLAUDE_CODE_ENABLE_FINE_GRAINED_TOOL_STREAMING": "1",
+}
 
 
 class ExitCode(IntEnum):
@@ -60,8 +68,9 @@ async def run_turn(spec: TurnSpec, settings: Settings) -> ExitCode:
 
     Resumes the conversation's session from the API (unless this is its first
     turn), runs the agent on the prompt under ``spec.timeout_s``, saves the
-    transcript at every save point, then reports the result to the API before
-    closing the SDK client (closing deletes the resumed transcript).
+    transcript at every save point and streams live events meanwhile, then reports
+    the result to the API before closing the SDK client (closing deletes the
+    resumed transcript).
 
     Args:
         spec: The turn, as read from ``turn.json``.
@@ -115,19 +124,24 @@ async def run_turn(spec: TurnSpec, settings: Settings) -> ExitCode:
                 ),
             )
 
+        events = LiveEvents(api)
+        events.start()
         try:
             if store is not None:
                 shipper.skip_lines = store.loaded
-            result = await _run_agent(sdk, spec, state, deadline)
+            result = await _run_agent(sdk, spec, state, deadline, events)
             if shipper.last_path is not None and _should_final_flush(state):
                 # Anything written after the last save point: after Stop, or up
                 # to where a timed-out turn was interrupted.
                 await _final_flush(shipper, state)
+            # The last deltas reach the UI before the API ends the stream.
+            await events.aclose()
             if state.superseded:
                 logger.warning("Turn %s is no longer running; stopping", spec.turn_id)
                 return ExitCode.SUPERSEDED
             return await _report(api, _result(spec, state, shipper, result))
         finally:
+            await events.aclose()
             await sdk.disconnect()
 
 
@@ -153,8 +167,10 @@ def _options(
         # No MCP servers: none configured, and none from a logged-in Claude
         # account (local runs), which would hand the agent its connectors.
         strict_mcp_config=True,
-        env={"ENABLE_CLAUDEAI_MCP_SERVERS": "false"},
+        env=_CLI_ENV,
         hooks=hooks,
+        # Stream events (text, tool input as it is written) for LiveEvents.
+        include_partial_messages=True,
         # Only resumed turns use the store; the SDK then rebuilds the transcript
         # in a temp CLAUDE_CONFIG_DIR, so the runner must not set that itself.
         resume=str(spec.session_id) if spec.session_id is not None else None,
@@ -165,14 +181,18 @@ def _options(
 
 
 async def _run_agent(
-    sdk: ClaudeSDKClient, spec: TurnSpec, state: TurnState, deadline: float
+    sdk: ClaudeSDKClient,
+    spec: TurnSpec,
+    state: TurnState,
+    deadline: float,
+    events: LiveEvents,
 ) -> ResultMessage | None:
     """Send the prompt and read messages until the result; never raises."""
     timeout = asyncio.timeout_at(deadline)
     try:
         async with timeout:
             await sdk.query(spec.prompt)
-            return await _receive(sdk, state)
+            return await _receive(sdk, state, events)
     except TimeoutError as exc:
         if timeout.expired():
             logger.warning("Turn %s ran past %ds", spec.turn_id, spec.timeout_s)
@@ -187,8 +207,10 @@ async def _run_agent(
     return None
 
 
-async def _receive(sdk: ClaudeSDKClient, state: TurnState) -> ResultMessage | None:
-    """Read messages until the ``ResultMessage``.
+async def _receive(
+    sdk: ClaudeSDKClient, state: TurnState, events: LiveEvents
+) -> ResultMessage | None:
+    """Read messages until the ``ResultMessage``, feeding each to ``events``.
 
     Records the last assistant message's uuid in ``state``, so the final flush
     can wait until it is in the transcript.
@@ -212,6 +234,7 @@ async def _receive(sdk: ClaudeSDKClient, state: TurnState) -> ResultMessage | No
             message = pending.result()
             if message is None:
                 return None
+            events.feed(message)
             _log(message)
             if isinstance(message, AssistantMessage) and message.uuid:
                 state.last_assistant = message.uuid

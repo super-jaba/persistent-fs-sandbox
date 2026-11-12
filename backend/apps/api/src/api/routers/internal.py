@@ -31,15 +31,17 @@ from core.conversations import (
     InvalidTurnTokenError,
     SessionMismatchError,
     TurnNotActiveError,
-    check_turn_token,
+    announce_turn_end,
+    authorize_turn_events,
     complete_turn,
     ingest_entries,
     load_entries,
 )
 from core.infra.database.tables import TurnStatus, TurnStopReason
+from core.streams import publish_events
 
 from api.auth.sandbox import TurnToken, require_sandbox_auth
-from api.dependencies import AzureDep, LauncherDep, SessionDep
+from api.dependencies import AzureDep, DbDep, LauncherDep, RedisDep, SessionDep
 
 router = APIRouter(
     tags=["internal"],
@@ -115,8 +117,9 @@ async def complete_turn_route(
     token: TurnToken,
     session: SessionDep,
     launcher: LauncherDep,
+    redis: RedisDep,
 ) -> None:
-    """Record the result the runner reports, finish the turn, delete its sandbox."""
+    """Record the result the runner reports, end its live stream, delete its sandbox."""
     try:
         turn = await complete_turn(
             session,
@@ -133,18 +136,22 @@ async def complete_turn_route(
         )
     except (InvalidSessionIdError, InvalidTurnTokenError, TurnNotActiveError) as exc:
         raise _http(exc) from exc
+    await announce_turn_end(redis, turn.id, turn.status)
     # The runner exits right after this response; its sandbox goes in the background.
     launcher.release(turn.id, turn.sandbox_id)
-    # TODO: publish a turn_status event once streams exist.
 
 
 @router.post(TURN_EVENTS, status_code=status.HTTP_204_NO_CONTENT)
 async def publish_turn_events(
-    turn_id: uuid.UUID, batch: EventBatch, token: TurnToken, session: SessionDep
+    turn_id: uuid.UUID, batch: EventBatch, token: TurnToken, db: DbDep, redis: RedisDep
 ) -> None:
-    """Accept a batch of live events; never writes to the database."""
+    """Add a batch of live events to the turn's stream; never writes to the database.
+
+    The token is checked against the hash cached at launch; the database is read
+    only when the cache has none. A resent batch adds nothing twice.
+    """
     try:
-        await check_turn_token(session, turn_id=turn_id, token=token)
+        await authorize_turn_events(redis, db, turn_id=turn_id, token=token)
     except (InvalidTurnTokenError, TurnNotActiveError) as exc:
         raise _http(exc) from exc
-    # TODO: publish_events to the turn's Redis stream; dropped until streams exist.
+    await publish_events(redis, turn_id, batch.events)

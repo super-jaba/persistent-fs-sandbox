@@ -4,15 +4,18 @@ import uuid
 from collections.abc import Coroutine
 from typing import Any
 
+from redis.asyncio import Redis
+
 from core.conversations import (
     TurnLaunchConfig,
+    announce_turn_end,
     fail_turn,
     launch_turn,
     release_turn_sandbox,
 )
 from core.infra.azure import AzureInfra
 from core.infra.database import DatabaseSessionManager
-from core.infra.database.tables import TurnStopReason
+from core.infra.database.tables import TurnStatus, TurnStopReason
 
 logger = logging.getLogger(__name__)
 
@@ -30,7 +33,7 @@ class TurnLauncher:
 
     Example::
 
-        launcher = TurnLauncher(db, azure, config, concurrency=20)
+        launcher = TurnLauncher(db, azure, redis, config, concurrency=20)
         launcher.launch(turn.id)  # after start_turn commits
         launcher.release(turn.id, turn.sandbox_id)  # after complete_turn
         await launcher.aclose()  # at shutdown
@@ -40,6 +43,7 @@ class TurnLauncher:
         self,
         db: DatabaseSessionManager,
         azure: AzureInfra,
+        redis: Redis,
         config: TurnLaunchConfig | None,
         *,
         concurrency: int,
@@ -49,12 +53,14 @@ class TurnLauncher:
         Args:
             db: Database to open sessions on.
             azure: Azure clients.
+            redis: Redis client for the turns' live events.
             config: How turns are run. None when the API has no
                 ``INTERNAL_BASE_URL``: every turn then fails at launch.
             concurrency: Most launches in flight at once.
         """
         self._db = db
         self._azure = azure
+        self._redis = redis
         self._config = config
         self._slots = asyncio.Semaphore(concurrency)
         self._tasks: set[asyncio.Task[None]] = set()
@@ -96,12 +102,18 @@ class TurnLauncher:
                     "Can't launch turn %s: API_INTERNAL_BASE_URL is not set", turn_id
                 )
                 async with self._db.session() as session:
-                    await fail_turn(
+                    failed = await fail_turn(
                         session, turn_id=turn_id, stop_reason=TurnStopReason.ERROR
                     )
+                if failed:
+                    await announce_turn_end(self._redis, turn_id, TurnStatus.FAILED)
                 return
             await launch_turn(
-                self._db, self._azure, turn_id=turn_id, config=self._config
+                self._db,
+                self._azure,
+                self._redis,
+                turn_id=turn_id,
+                config=self._config,
             )
 
     def _spawn(self, work: Coroutine[Any, Any, None], name: str) -> None:

@@ -50,6 +50,14 @@ unconfigured). Core actions log writes at INFO and reads at DEBUG.
   (its public ingress). Turn limits: `API_TURN_TIMEOUT_S` (1800),
   `API_TURN_MAX_TURNS` (100); `API_LAUNCH_CONCURRENCY` (20) caps launches in flight
   per process.
+- `GET /turns/{id}/events` streams a turn's live events as SSE (Bearer auth, so
+  browsers use a streaming `fetch`). One message per batch: `id:` is the Redis
+  stream id, `data:` is `{"events": [...]}` (`agent_protocol` events). The API
+  publishes `turn_status: running` when the sandbox is up and `completed`/`failed`
+  when the turn ends, which closes the stream. Connections end after ~220 s
+  (ingress cuts at 240 s); clients reconnect with `Last-Event-ID`. The route closes
+  its database session before streaming. Streams live in Redis (`core.streams`):
+  one per turn, expiring an hour after it ends.
 - `GET /conversations/{id}` (with `active_turn`), `GET /turns/{id}` and
   `GET /conversations/{id}/messages?after_seq=&limit=` read state and history.
 
@@ -66,7 +74,9 @@ turn's runner; they are left out of the OpenAPI docs. Each call needs:
 
 A turn that is no longer running gets 409, and the runner must stop. Entries of
 a session other than the conversation's get 422; the runner reports the turn failed. The events
-route checks the token but drops the events until streaming exists.
+route checks the token against the hash cached in Redis at launch (the database
+only on a cache miss), then appends the batch to the turn's stream; a resent batch
+adds nothing twice.
 
 ## Deploying
 

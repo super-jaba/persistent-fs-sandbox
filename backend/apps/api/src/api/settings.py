@@ -39,6 +39,10 @@ class Settings(BaseSettings):
             ``X-Sandbox-Auth`` header. In Azure the sandbox egress proxy adds it
             from the sandbox group secret ``sandbox-auth``, which must hold the same
             value.
+        REDIS_URL: Redis for live turn events: ``redis://localhost:6379`` locally,
+            ``rediss://<host>:10000`` in Azure (``make infra-outputs`` prints it).
+        REDIS_ENTRA_AUTH: Sign in to Redis with Microsoft Entra tokens (Azure
+            Managed Redis, which has access keys off). Off for local Redis.
         INTERNAL_BASE_URL: The API's public URL, which turn sandboxes call the
             ``/internal`` routes on (sandboxes can't reach internal-only ingress).
             Its host is the only API host the sandbox egress policy allows. None:
@@ -69,6 +73,8 @@ class Settings(BaseSettings):
     JWT_SECRET: SecretStr
     JWT_TTL_MINUTES: int = 60
     SANDBOX_AUTH_SECRET: SecretStr
+    REDIS_URL: str = "redis://localhost:6379"
+    REDIS_ENTRA_AUTH: bool = False
     INTERNAL_BASE_URL: HttpUrl | None = None
     TURN_TIMEOUT_S: int = Field(default=1800, gt=0)
     TURN_MAX_TURNS: int = Field(default=100, gt=0)

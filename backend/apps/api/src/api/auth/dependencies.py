@@ -3,11 +3,12 @@ from typing import Annotated
 
 from fastapi import Depends, HTTPException, status
 from fastapi.security import OAuth2PasswordBearer
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.infra.database.tables import User
 from core.users import get_user
 
-from api.dependencies import SessionDep
+from api.dependencies import SessionDep, ShortSessionDep
 from api.settings import Settings, get_settings
 
 from .tokens import InvalidTokenError, TokenCodec
@@ -68,6 +69,35 @@ async def get_current_user(
         HTTPException: 401 if the token is missing, invalid or expired, or its user
             no longer exists.
     """
+    return await _authenticate(token, session, codec)
+
+
+async def get_streaming_user(
+    token: Annotated[str, Depends(oauth2_scheme)],
+    session: ShortSessionDep,
+    codec: TokenCodecDep,
+) -> User:
+    """Resolve the user like ``get_current_user``, for streaming responses.
+
+    The session is closed when the route function returns, so a long-lived stream
+    doesn't hold a database connection while it is sent.
+
+    Args:
+        token: Access token from the ``Authorization: Bearer`` header.
+        session: Short-lived session to load the user with.
+        codec: Codec that verifies the token.
+
+    Returns:
+        The authenticated user.
+
+    Raises:
+        HTTPException: 401 if the token is missing, invalid or expired, or its user
+            no longer exists.
+    """
+    return await _authenticate(token, session, codec)
+
+
+async def _authenticate(token: str, session: AsyncSession, codec: TokenCodec) -> User:
     try:
         user_id = codec.decode(token)
     except InvalidTokenError as exc:
@@ -79,3 +109,5 @@ async def get_current_user(
 
 
 CurrentUser = Annotated[User, Depends(get_current_user)]
+# For streaming routes: doesn't hold a database connection while the body streams.
+StreamingUser = Annotated[User, Depends(get_streaming_user)]
