@@ -10,7 +10,8 @@ How the runner treats responses:
 - 409: the turn is no longer running, so this sandbox is a leftover. Stop at once,
   no retry.
 - 401/403: a bug (token or proxy secret). Stop and report.
-- Any other 4xx (e.g. 422): also a bug. Stop and report, no retry.
+- Any other 4xx (e.g. 422, also sent when the entries' session isn't the
+  conversation's): also a bug. Stop and report, no retry.
 - 5xx, 429, timeout, network error: retry with backoff.
 
 A 409 on ``TURN_COMPLETE`` after an attempt that may have reached the API counts as
