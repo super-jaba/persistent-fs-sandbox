@@ -35,6 +35,9 @@ param postgresSettings postgresServerSettings
 @description('API image to run, e.g. "<registry>.azurecr.io/api:<sha>". Empty: no app or migration job yet. Passed by make (the running image by default); never set in main.bicepparam.')
 param apiImage string = ''
 
+@description('Sandbox disk image id the API creates turn sandboxes from (make sandbox-disk-image prints it). Empty: the public ubuntu image. Passed by make (the running value by default); never set in main.bicepparam.')
+param sandboxDiskImageId string = ''
+
 @description('API env vars backed by Key Vault secrets (make api-secrets creates them).')
 param apiKeyVaultSecrets keyVaultEnvSecret[]
 
@@ -149,6 +152,7 @@ module app 'layers/app.bicep' = {
     sandboxGroupName: compute.outputs.sandboxGroupName
     sandboxLocation: compute.outputs.location
     sandboxIdentityId: shared.outputs.sandboxIdentityId
+    sandboxDiskImageId: sandboxDiskImageId
     tags: tags
   }
 }

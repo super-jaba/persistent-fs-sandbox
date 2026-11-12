@@ -78,6 +78,9 @@ param sandboxLocation string
 @description('Resource ID of the identity the sandbox group mounts volumes with.')
 param sandboxIdentityId string
 
+@description('Disk image id for turn sandboxes; empty uses the public ubuntu image.')
+param sandboxDiskImageId string = ''
+
 @description('Tags applied to every resource in this layer.')
 param tags object
 
@@ -124,6 +127,7 @@ var apiEnv = concat(
     { name: 'API_AZURE__SANDBOX_GROUP', value: sandboxGroupName }
     { name: 'API_AZURE__SANDBOX_REGION', value: sandboxLocation }
     { name: 'API_AZURE__SANDBOX_VOLUME_IDENTITY_ID', value: sandboxIdentityId }
+    { name: 'API_AZURE__SANDBOX_DISK_IMAGE_ID', value: sandboxDiskImageId }
   ],
   secretEnv
 )

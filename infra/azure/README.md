@@ -67,15 +67,42 @@ The assignment budgets 6 GB per active session, with no container above 8 GB.
 
 ## Open items
 
-- `defaultTimeoutSeconds` (1800): the docs do not say whether this is idle
-  time or total lifetime. Verify before relying on it for auto-suspend.
-- Not in Bicep yet: egress policy, custom disk images, volumes. The Bicep
-  docs give no schema for them; configure via the `aca` CLI or SDK once the
-  design settles where the Claude Agent SDK runs (inside the sandbox or not).
+- `defaultTimeoutSeconds` (3600): the docs do not say whether this is idle
+  time or total lifetime. It is the last-resort cutoff for a turn sandbox, so
+  it stays above the longest turn (`API_TURN_TIMEOUT_S`, 1800) either way.
+- Not in Bicep: egress policy, disk images and volumes. The API sets the egress
+  policy and volume on every sandbox it creates; disk images are built with
+  `make sandbox-disk-image`.
 - VNet connection: add with ACR / private networking. The VNet subnet cannot
   be changed once set.
 - `sandboxDataOwnerPrincipalIds` and `redisDataPrincipalIds` are for extra
   identities only; the API identity is wired in by `main.bicep`.
+
+## Sandbox image
+
+Every turn runs in a new sandbox booted from a disk image built from
+`backend/apps/sandbox/Dockerfile` (the turn runner and the document libraries the
+agent's scripts use). Release a new one in order:
+
+```bash
+make sandbox-image-push   # buildx linux/amd64 -> <registry>/sandbox:<git sha> (clean backend/ tree)
+make sandbox-disk-image   # disk image from that tag; prints its id
+make api-deploy SANDBOX_DISK_IMAGE_ID=<id>   # the API creates new turns from it
+```
+
+- The image is built locally with buildx: its Dockerfile uses BuildKit cache
+  mounts, which ACR Tasks can't build.
+- The sandbox group pulls from ACR with its user-assigned identity (AcrPull).
+  `sandbox-disk-image` uses the `aca` CLI: the Python SDK (0.1.0b4) creates disk
+  images through an older endpoint that fails the registry pull
+  (`RegistryAuthFailed`).
+- `make infra-deploy` passes the disk image the API runs now
+  (`SANDBOX_DISK_IMAGE_ID`, read from the app), so infra deploys never switch it.
+- Creating a sandbox fails (`Secret 'model-key' not found`) until every secret
+  the egress policy references is in the group: run `make sandbox-secrets` after
+  setting `model-key` in Key Vault.
+- Old disk images aren't deleted automatically. Delete one by exact id once no
+  deployed API uses it: `aca sandboxgroup disk delete --group sbg-agents-h --id <id>`.
 
 ## Redis
 

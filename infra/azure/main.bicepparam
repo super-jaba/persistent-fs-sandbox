@@ -24,11 +24,13 @@ param developerPrincipalIds = [
 
 // Sized for the assignment: 6 GB per active session plus headroom, under the
 // 8 GB per-container cap. Matches the documented XL tier (4 cores / 8 GiB / 80 GiB).
+// One sandbox per turn. The timeout is Azure's last-resort cutoff: above the
+// longest turn (API_TURN_TIMEOUT_S, 1800) plus the runner's final save and report.
 param sandboxSettings = {
   cpu: '4'
   memory: '8Gi'
   disk: '80Gi'
-  timeoutSeconds: 1800
+  timeoutSeconds: 3600
 }
 
 param sandboxDataOwnerPrincipalIds = []
