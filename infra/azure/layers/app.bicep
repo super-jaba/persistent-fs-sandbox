@@ -112,6 +112,9 @@ var apiEnv = concat(
     { name: 'AZURE_CLIENT_ID', value: apiIdentityClientId }
     { name: 'API_HOST', value: '0.0.0.0' }
     { name: 'API_PORT', value: '8000' }
+    // Only the ingress reaches the container, so uvicorn trusts its X-Forwarded-*
+    // headers and URLs the API builds (e.g. redirects) keep the https scheme.
+    { name: 'FORWARDED_ALLOW_IPS', value: '*' }
     { name: 'API_DEBUG', value: 'false' }
     { name: 'API_LOG_LEVEL', value: 'INFO' }
     { name: 'API_CORS_ORIGINS', value: string(corsOrigins) }
