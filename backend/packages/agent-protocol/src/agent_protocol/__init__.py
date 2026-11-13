@@ -6,6 +6,7 @@ from .events import (
     Event,
     EventBatch,
     Gap,
+    LivenessEvent,
     TextDelta,
     ToolInputDelta,
     ToolResult,
@@ -18,6 +19,7 @@ from .routes import (
     TURN_COMPLETE,
     TURN_ENTRIES,
     TURN_EVENTS,
+    TURN_HEARTBEAT,
 )
 from .turns import DEFAULT_MODEL, StopReason, TurnOutcome, TurnResult, TurnSpec
 
@@ -30,11 +32,13 @@ __all__ = [
     "TURN_COMPLETE",
     "TURN_ENTRIES",
     "TURN_EVENTS",
+    "TURN_HEARTBEAT",
     "EntryAck",
     "EntryBatch",
     "Event",
     "EventBatch",
     "Gap",
+    "LivenessEvent",
     "StopReason",
     "TextDelta",
     "ToolInputDelta",

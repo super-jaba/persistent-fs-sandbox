@@ -1,5 +1,9 @@
-/** Lifecycle of a tool call: 'input' while its arguments stream in, then running, then a result. */
-export type ToolStatus = 'input' | 'running' | 'done' | 'error'
+/**
+ * Lifecycle of a tool call: 'input' while its arguments stream in, then running, then a
+ * result. 'interrupted': the turn stopped before the call returned, so nobody knows
+ * whether it ran.
+ */
+export type ToolStatus = 'input' | 'running' | 'done' | 'error' | 'interrupted'
 
 export interface ToolItem {
   kind: 'tool'

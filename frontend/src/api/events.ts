@@ -35,7 +35,14 @@ export interface ToolResultEvent extends BaseEvent {
 
 export interface TurnStatusEvent extends BaseEvent {
   type: 'turn_status'
-  status: 'running' | 'completed' | 'failed'
+  /** `completed` and `failed` end the stream; `stopping` doesn't. */
+  status: 'running' | 'stopping' | 'completed' | 'failed'
+}
+
+/** The agent went quiet for a while (`responsive: false`), or was heard from again. */
+export interface LivenessEvent extends BaseEvent {
+  type: 'liveness'
+  responsive: boolean
 }
 
 export interface GapEvent extends BaseEvent {
@@ -49,6 +56,7 @@ export type TurnEvent =
   | ToolInputDeltaEvent
   | ToolResultEvent
   | TurnStatusEvent
+  | LivenessEvent
   | GapEvent
 
 /** The `data` of one SSE message. */

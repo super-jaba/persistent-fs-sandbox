@@ -51,6 +51,10 @@ class Settings(BaseSettings):
             the sandbox group's ``defaultTimeoutSeconds`` (3600).
         TURN_MAX_TURNS: Most agent loop iterations in one turn.
         LAUNCH_CONCURRENCY: Most turn launches one API process runs at once.
+        TURN_RECOVERY: Run the recovery loop in this process: it ends turns whose
+            runner can't (lost, past their deadline, stopped) and deletes every
+            finished turn's sandbox. Every replica runs it; turn it off only for an
+            extra local instance or tests.
         AZURE: Workspace storage and sandbox group, from ``API_AZURE__``-prefixed
             env vars (e.g. ``API_AZURE__STORAGE_ACCOUNT``). ``make infra-outputs``
             prints them.
@@ -79,6 +83,7 @@ class Settings(BaseSettings):
     TURN_TIMEOUT_S: int = Field(default=1800, gt=0)
     TURN_MAX_TURNS: int = Field(default=100, gt=0)
     LAUNCH_CONCURRENCY: int = Field(default=20, gt=0)
+    TURN_RECOVERY: bool = True
     AZURE: AzureConfig
 
     @field_validator("LOG_LEVEL", mode="before")

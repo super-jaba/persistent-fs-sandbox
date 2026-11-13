@@ -25,9 +25,13 @@ function respond(...answers: (Response | Error)[]) {
   }
 }
 
-function sse(...messages: { id: string; events: TurnEvent[] }[]): Response {
+/** One SSE response; a message without an id (liveness) has no `id:` line. */
+function sse(...messages: { id?: string; events: TurnEvent[] }[]): Response {
   const text = messages
-    .map((m) => `id: ${m.id}\nevent: events\ndata: ${JSON.stringify({ events: m.events })}\n\n`)
+    .map(
+      (m) =>
+        `${m.id ? `id: ${m.id}\n` : ''}event: events\ndata: ${JSON.stringify({ events: m.events })}\n\n`,
+    )
     .join('')
   return new Response(text, { headers: { 'Content-Type': 'text/event-stream' } })
 }
@@ -77,6 +81,26 @@ describe('followTurn', () => {
     ])
     expect(cb.events).toEqual([text(0), text(1), done])
     expect(cb.polls).toEqual([])
+  })
+
+  it('follows a stopping turn to its end, resuming after the last message with an id', async () => {
+    const quiet: TurnEvent = { seq: 0, type: 'liveness', responsive: false }
+    const stopping: TurnEvent = { seq: 0, type: 'turn_status', status: 'stopping' }
+    const failed: TurnEvent = { seq: 0, type: 'turn_status', status: 'failed' }
+    respond(
+      sse({ id: '1-0', events: [text(0)] }, { events: [quiet] }),
+      sse({ id: '9-1', events: [stopping] }, { id: '9-2', events: [failed] }),
+    )
+    const cb = callbacks()
+
+    const outcome = await followTurn('turn', new AbortController().signal, cb.value, fast)
+
+    expect(outcome).toBe('finished')
+    expect(calls).toEqual([
+      ['turn', null],
+      ['turn', '1-0'],
+    ])
+    expect(cb.events).toEqual([text(0), quiet, stopping, failed])
   })
 
   it('polls the turn after three failed connections in a row', async () => {

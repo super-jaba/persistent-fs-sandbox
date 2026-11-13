@@ -6,7 +6,7 @@ from .actions import (
     check_turn_token,
     complete_turn,
     create_conversation,
-    fail_turn,
+    finish_stopped_turn,
     get_active_turn,
     get_conversation,
     get_turn,
@@ -15,6 +15,7 @@ from .actions import (
     load_entries,
     set_turn_running,
     start_turn,
+    stop_turn,
 )
 from .entries import INLINE_PAYLOAD_LIMIT
 from .errors import (
@@ -29,14 +30,23 @@ from .errors import (
     TurnNotFoundError,
 )
 from .launch import TurnLaunchConfig, launch_turn, release_turn_sandbox
-from .live import announce_turn_end, announce_turn_running, authorize_turn_events
+from .live import (
+    announce_turn_end,
+    announce_turn_running,
+    announce_turn_stopping,
+    authorize_turn_events,
+    runner_responsive,
+)
 from .models import Message
+from .recovery import check_turn, run_recovery
+from .schedule import DueTurn
 
 __all__ = [
     "INLINE_PAYLOAD_LIMIT",
     "MAX_PROMPT_LENGTH",
     "MESSAGE_KINDS",
     "ConversationNotFoundError",
+    "DueTurn",
     "InvalidPromptError",
     "InvalidSessionIdError",
     "InvalidTurnTokenError",
@@ -49,11 +59,13 @@ __all__ = [
     "TurnNotFoundError",
     "announce_turn_end",
     "announce_turn_running",
+    "announce_turn_stopping",
     "authorize_turn_events",
+    "check_turn",
     "check_turn_token",
     "complete_turn",
     "create_conversation",
-    "fail_turn",
+    "finish_stopped_turn",
     "get_active_turn",
     "get_conversation",
     "get_turn",
@@ -62,6 +74,9 @@ __all__ = [
     "list_messages",
     "load_entries",
     "release_turn_sandbox",
+    "run_recovery",
+    "runner_responsive",
     "set_turn_running",
     "start_turn",
+    "stop_turn",
 ]

@@ -43,6 +43,8 @@ select = ["E", "F", "W", "I", "UP", "B", "SIM"]
 section-order = ["future", "standard-library", "third-party", "cross-workspace", "first-party", "local-folder"]
 # backend/alembic/ shadows the installed package for ruff's first-party detection
 known-third-party = ["alembic"]
+# Workspace apps, also from their tests (outside the package itself)
+known-first-party = ["api", "sandbox"]
 
 [tool.ruff.lint.isort.sections]
 cross-workspace = ["agent_protocol", "core"]

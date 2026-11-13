@@ -44,8 +44,20 @@ unconfigured). Core actions log writes at INFO and reads at DEBUG.
   background (`api.launcher.TurnLauncher` → `core.conversations.launch_turn`): a new
   sandbox from `API_AZURE__SANDBOX_DISK_IMAGE_ID` with the workspace mounted and the
   turn egress policy, `turn.json` on its local disk, and the runner started
-  detached. A failed launch ends the turn as `failed (error)`. When the runner
-  reports the result, the sandbox is deleted in the background.
+  detached. A failed launch stops the turn (`error`).
+- A turn that fails, is lost or is stopped (`POST /turns/{id}/stop`, reason
+  `cancelled`) goes `stopping` first. It is still active, so the conversation stays
+  locked, and its runner gets 409 from then on. It becomes `failed` only once its
+  sandbox is confirmed gone, so nothing can still be changing the workspace.
+- **Recovery loop** (`core.conversations.run_recovery`, started in the lifespan on
+  every replica; `API_TURN_RECOVERY=false` turns it off). Every status change sets
+  `turns.check_at` in its own transaction; the loop claims due turns with
+  `FOR UPDATE SKIP LOCKED` (a claim pushes `check_at` out 120 s, so a crashed
+  replica's turns come back) and acts on each one's current status: it deletes the
+  sandbox of every finished or stopping turn, fails stopping turns once the sandbox
+  is gone, stops turns past `turns.deadline_at`, and probes a running turn whose
+  heartbeat is older than 60 s. The probe fails it as `lost` if the runner is gone,
+  or alive but silent for 5 min; a missing heartbeat alone never fails a turn.
 - Launching needs `API_INTERNAL_BASE_URL`, the URL sandboxes reach the API on
   (its public ingress). Turn limits: `API_TURN_TIMEOUT_S` (1800),
   `API_TURN_MAX_TURNS` (100); `API_LAUNCH_CONCURRENCY` (20) caps launches in flight
@@ -53,8 +65,10 @@ unconfigured). Core actions log writes at INFO and reads at DEBUG.
 - `GET /turns/{id}/events` streams a turn's live events as SSE (Bearer auth, so
   browsers use a streaming `fetch`). One message per batch: `id:` is the Redis
   stream id, `data:` is `{"events": [...]}` (`agent_protocol` events). The API
-  publishes `turn_status: running` when the sandbox is up and `completed`/`failed`
-  when the turn ends, which closes the stream. Connections end after ~220 s
+  publishes `turn_status: running` when the sandbox is up, `stopping` when it
+  stops, and `completed`/`failed` when the turn ends, which closes the stream. It
+  also sends `liveness` (no `id:`, not stored) when the runner has been silent for
+  45 s, and again when it is heard from. Connections end after ~220 s
   (ingress cuts at 240 s); clients reconnect with `Last-Event-ID`. The route closes
   its database session before streaming. Streams live in Redis (`core.streams`):
   one per turn, expiring an hour after it ends.
@@ -76,7 +90,8 @@ A turn that is no longer running gets 409, and the runner must stop. Entries of
 a session other than the conversation's get 422; the runner reports the turn failed. The events
 route checks the token against the hash cached in Redis at launch (the database
 only on a cache miss), then appends the batch to the turn's stream; a resent batch
-adds nothing twice.
+adds nothing twice. The heartbeat route checks the token the same way and stores
+the Redis time of the beat (`turn:{id}:hb`); it never writes to Postgres either.
 
 ## Deploying
 

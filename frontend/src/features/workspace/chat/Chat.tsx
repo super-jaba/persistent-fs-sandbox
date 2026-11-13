@@ -13,13 +13,16 @@ interface ChatProps {
 
 /** The conversation: history and the live turn, the turn status and the composer. */
 export function Chat({ chat, loading: conversationLoading }: ChatProps) {
-  const { history, items, activeTurn, summary, send, sendError } = chat
+  const { history, items, activeTurn, summary, send, sendError, stop, continueTurn } = chat
   const loading = conversationLoading || (history.isPending && history.fetchStatus !== 'idle')
   const showIntro = !loading && !history.isError && items.length === 0
   // From the live status, so a finished turn frees the composer even before the
   // conversation is refetched.
   const busy =
-    activeTurn !== null && (summary?.status === 'starting' || summary?.status === 'running')
+    activeTurn !== null &&
+    (summary?.status === 'starting' ||
+      summary?.status === 'running' ||
+      summary?.status === 'stopping')
 
   return (
     <section className={styles.chat} aria-label="Conversation">
@@ -48,7 +51,15 @@ export function Chat({ chat, loading: conversationLoading }: ChatProps) {
         onSend={send}
         disabled={busy}
         error={sendError}
-        status={summary && <TurnStatusBar summary={summary} />}
+        status={
+          summary && (
+            <TurnStatusBar
+              summary={summary}
+              onStop={() => void stop()}
+              onContinue={() => void continueTurn()}
+            />
+          )
+        }
         placeholder={
           busy
             ? 'The agent is working. You can type your next message once it finishes.'

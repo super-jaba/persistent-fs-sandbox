@@ -3,8 +3,9 @@
 Every call carries the proxy's ``X-Sandbox-Auth`` header (checked for the whole
 router) and the turn token as ``Authorization: Bearer``. Statuses follow the
 runner contract in ``agent_protocol.routes``: 401/403 mean a bug in auth, 409
-means the turn is no longer running and the runner must stop. A session mismatch
-is a 422: the turn is still running, so the runner must report it, not just stop.
+means the turn is no longer running (stopping, or finished) and the runner must
+stop. A session mismatch is a 422: the turn is still running, so the runner must
+report it, not just stop.
 """
 
 import json
@@ -21,6 +22,7 @@ from agent_protocol import (
     TURN_COMPLETE,
     TURN_ENTRIES,
     TURN_EVENTS,
+    TURN_HEARTBEAT,
     EntryAck,
     EntryBatch,
     EventBatch,
@@ -32,16 +34,17 @@ from core.conversations import (
     SessionMismatchError,
     TurnNotActiveError,
     announce_turn_end,
+    announce_turn_stopping,
     authorize_turn_events,
     complete_turn,
     ingest_entries,
     load_entries,
 )
 from core.infra.database.tables import TurnStatus, TurnStopReason
-from core.streams import publish_events
+from core.streams import publish_events, record_heartbeat
 
 from api.auth.sandbox import TurnToken, require_sandbox_auth
-from api.dependencies import AzureDep, DbDep, LauncherDep, RedisDep, SessionDep
+from api.dependencies import AzureDep, DbDep, RedisDep, SessionDep
 
 router = APIRouter(
     tags=["internal"],
@@ -116,10 +119,13 @@ async def complete_turn_route(
     result: TurnResult,
     token: TurnToken,
     session: SessionDep,
-    launcher: LauncherDep,
     redis: RedisDep,
 ) -> None:
-    """Record the result the runner reports, end its live stream, delete its sandbox."""
+    """Record the result the runner reports and announce it.
+
+    A completed turn's stream ends here. A failed one is stopping until the
+    recovery loop has deleted its sandbox, which it does for both.
+    """
     try:
         turn = await complete_turn(
             session,
@@ -136,9 +142,10 @@ async def complete_turn_route(
         )
     except (InvalidSessionIdError, InvalidTurnTokenError, TurnNotActiveError) as exc:
         raise _http(exc) from exc
-    await announce_turn_end(redis, turn.id, turn.status)
-    # The runner exits right after this response; its sandbox goes in the background.
-    launcher.release(turn.id, turn.sandbox_id)
+    if turn.status == TurnStatus.COMPLETED:
+        await announce_turn_end(redis, turn.id, turn.status)
+    else:
+        await announce_turn_stopping(redis, turn.id)
 
 
 @router.post(TURN_EVENTS, status_code=status.HTTP_204_NO_CONTENT)
@@ -155,3 +162,19 @@ async def publish_turn_events(
     except (InvalidTurnTokenError, TurnNotActiveError) as exc:
         raise _http(exc) from exc
     await publish_events(redis, turn_id, batch.events)
+
+
+@router.post(TURN_HEARTBEAT, status_code=status.HTTP_204_NO_CONTENT)
+async def record_turn_heartbeat(
+    turn_id: uuid.UUID, token: TurnToken, db: DbDep, redis: RedisDep
+) -> None:
+    """Record that the turn's runner is alive; never writes to the database.
+
+    The token is checked like the events route's. A stopping turn's runner gets
+    409 once its cached token is dropped.
+    """
+    try:
+        await authorize_turn_events(redis, db, turn_id=turn_id, token=token)
+    except (InvalidTurnTokenError, TurnNotActiveError) as exc:
+        raise _http(exc) from exc
+    await record_heartbeat(redis, turn_id)

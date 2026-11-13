@@ -5,7 +5,7 @@ import { ApiError, errorMessage } from '../../../api/client'
 import type { TurnEvent } from '../../../api/events'
 import { messagesQuery, turnQuery } from '../../../api/queries'
 import { queryKeys } from '../../../api/queryKeys'
-import { sendMessage } from '../../../api/turns'
+import { sendMessage, stopTurn } from '../../../api/turns'
 import type { Conversation, Turn } from '../../../api/types'
 import type { Connection } from './followTurn'
 import { conversationItems } from './model/conversationItems'
@@ -15,6 +15,18 @@ import { useTurnStream } from './useTurnStream'
 // Tools that can change workspace files; their results refresh the file browser.
 const FILE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'Bash', 'NotebookEdit'])
 const FILE_REFRESH_MS = 1500
+// Sent by Continue after a failed turn.
+export const CONTINUE_PROMPT =
+  'Continue where you left off. The previous turn was interrupted, so check the ' +
+  'workspace before relying on its last steps.'
+
+// Turn statuses in the order they happen; a turn never goes back.
+const STATUS_ORDER: Turn['status'][] = ['starting', 'running', 'stopping', 'completed', 'failed']
+
+/** The later of two views of a turn's status (the live stream and the API can lag each other). */
+function laterStatus(a: Turn['status'], b: Turn['status']): Turn['status'] {
+  return STATUS_ORDER.indexOf(a) >= STATUS_ORDER.indexOf(b) ? a : b
+}
 
 /** A turn as the status bar shows it. */
 export interface TurnSummary {
@@ -25,6 +37,8 @@ export interface TurnSummary {
   streamedChars: number
   /** Null for a finished turn. */
   connection: Connection | null
+  /** False while the agent has been silent for a while. */
+  responsive: boolean
 }
 
 interface UseConversationArgs {
@@ -120,10 +134,11 @@ export function useConversation({ conversation, ensureConversation }: UseConvers
       const savedTools = items.slice(promptIndex + 1).filter((i) => i.kind === 'tool').length
       return {
         turn: activeTurn,
-        status: live && live.status !== 'starting' ? live.status : activeTurn.status,
+        status: live ? laterStatus(live.status, activeTurn.status) : activeTurn.status,
         toolCount: useLive ? (live?.toolCount ?? 0) : savedTools,
         streamedChars: live?.streamedChars ?? 0,
         connection,
+        responsive: live?.responsive ?? true,
       }
     }
     if (lastTurn) {
@@ -133,6 +148,7 @@ export function useConversation({ conversation, ensureConversation }: UseConvers
         toolCount: lastTurn.toolCount,
         streamedChars: 0,
         connection: null,
+        responsive: true,
       }
     }
     return null
@@ -165,11 +181,37 @@ export function useConversation({ conversation, ensureConversation }: UseConvers
     [ensureConversation, queryClient],
   )
 
+  /** Stop the turn in progress; it stays active until the agent's work has stopped. */
+  const stop = useCallback(async () => {
+    if (!activeTurn || !conversation) return
+    setSendError(null)
+    try {
+      const turn = await stopTurn(activeTurn.id)
+      queryClient.setQueryData(queryKeys.conversation(conversation.id), {
+        ...conversation,
+        active_turn: turn.status === 'completed' || turn.status === 'failed' ? null : turn,
+      })
+    } catch (error) {
+      setSendError(`Couldn't stop the agent: ${errorMessage(error)}`)
+    }
+  }, [activeTurn, conversation, queryClient])
+
+  /** Carry on after a failed turn, with a message telling the agent to check its work. */
+  const continueTurn = useCallback(async () => {
+    try {
+      await send(CONTINUE_PROMPT)
+    } catch {
+      // send has set sendError.
+    }
+  }, [send])
+
   return {
     history,
     items,
     activeTurn,
     summary,
+    stop,
+    continueTurn,
     /** When the last or current turn started; files changed after it are marked. */
     changedSince: (activeTurn ?? lastTurn?.turn)?.started_at ?? null,
     send,

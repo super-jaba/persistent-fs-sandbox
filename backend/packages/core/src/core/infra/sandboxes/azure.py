@@ -328,6 +328,21 @@ class AzureSandboxes:
             return
         await poller.result()
 
+    async def begin_delete_sandbox(self, sandbox_id: str) -> None:
+        """Start deleting a sandbox without waiting; a missing sandbox is fine.
+
+        The delete carries on in Azure after this returns; list the sandboxes
+        later to see whether it is gone.
+
+        Args:
+            sandbox_id: Sandbox ID.
+        """
+        sandbox_client = self._client.get_sandbox_client(sandbox_id)
+        try:
+            await self._throttle.call(sandbox_client.delete)
+        except ResourceNotFoundError:
+            return
+
     async def _list(self, labels: Mapping[str, str]) -> list[Sandbox]:
         async def page() -> list[Sandbox]:
             return [s async for s in self._client.list_sandboxes(labels=dict(labels))]

@@ -19,9 +19,9 @@ from core.infra.database.tables import (
 from core.infra.sandboxes import build_egress_policy
 from core.workspaces import ensure_workspace_storage
 
-from .actions import fail_turn, set_turn_running
+from .actions import set_turn_running, stop_turn
 from .errors import TurnLaunchError, TurnNotActiveError
-from .live import announce_turn_end, announce_turn_running
+from .live import announce_turn_running, announce_turn_stopping
 
 logger = logging.getLogger(__name__)
 
@@ -74,10 +74,12 @@ async def launch_turn(
     5. Writes ``turn.json`` to the sandbox's local disk (not the volume) and starts
        the runner detached, as the ``agent`` user.
 
-    Any failure ends the turn as ``failed`` (``error``), publishes that, and deletes
-    its sandbox; the reason goes to the log only. Opens its own sessions, since it
-    commits between Azure calls; run it as a background task after ``start_turn``
-    commits.
+    Any failure stops the turn (``error``) and publishes that; the recovery loop
+    then deletes its sandbox and fails it. The reason goes to the log only. If the
+    turn was stopped meanwhile, the sandbox just created is deleted here, since the
+    recovery loop may have finished the turn before it existed. Opens its own
+    sessions, since it commits between Azure calls; run it as a background task
+    after ``start_turn`` commits.
 
     Args:
         db: Database to open sessions on.
@@ -104,10 +106,10 @@ async def launch_turn(
             )
         except Exception:
             logger.exception("Couldn't prepare the workspace of turn %s", turn_id)
-            if await fail_turn(
+            if await stop_turn(
                 session, turn_id=turn_id, stop_reason=TurnStopReason.ERROR
             ):
-                await announce_turn_end(redis, turn_id, TurnStatus.FAILED)
+                await announce_turn_stopping(redis, turn_id)
             return None
         volume, workspace_labels = workspace.storage_name, workspace.sandbox_labels
 
@@ -125,7 +127,10 @@ async def launch_turn(
         sandbox_id = ref.id
         async with db.session() as session:
             turn, token = await set_turn_running(
-                session, turn_id=turn_id, sandbox_id=ref.id
+                session,
+                turn_id=turn_id,
+                sandbox_id=ref.id,
+                timeout_s=config.timeout_s,
             )
         await announce_turn_running(redis, turn)
         spec = TurnSpec(
@@ -152,18 +157,17 @@ async def launch_turn(
                 f"{(result.stderr or result.stdout)[-500:]}"
             )
     except TurnNotActiveError:
-        logger.warning("Turn %s finished while it was launched", turn_id)
+        logger.warning("Turn %s was stopped while it was launched", turn_id)
         await release_turn_sandbox(infra, turn_id=turn_id, sandbox_id=sandbox_id)
         return None
     except Exception:
         logger.exception("Couldn't launch turn %s", turn_id)
         async with db.session() as session:
-            failed = await fail_turn(
+            stopped = await stop_turn(
                 session, turn_id=turn_id, stop_reason=TurnStopReason.ERROR
             )
-        if failed:
-            await announce_turn_end(redis, turn_id, TurnStatus.FAILED)
-        await release_turn_sandbox(infra, turn_id=turn_id, sandbox_id=sandbox_id)
+        if stopped:
+            await announce_turn_stopping(redis, turn_id)
         return None
     logger.info(
         "Turn %s runs in sandbox %s (runner pid %s)",
@@ -179,7 +183,8 @@ async def release_turn_sandbox(
 ) -> None:
     """Delete a turn's sandbox and wait until it is gone.
 
-    Call it once the turn is finished. Never raises: a sandbox left behind costs
+    Only for a launch whose turn was stopped while it ran; the recovery loop
+    deletes every other turn's sandbox. Never raises: a sandbox left behind costs
     cores until the sandbox group's timeout deletes it, so the error is logged.
 
     Args:

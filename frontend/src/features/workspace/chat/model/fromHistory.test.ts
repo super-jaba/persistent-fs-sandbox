@@ -7,12 +7,15 @@ const TURN_1 = '0196f7a2-0000-7000-8000-000000000001'
 const TURN_2 = '0196f7a2-0000-7000-8000-000000000002'
 
 let seq = 0
+// The turns these tests save to, and how they ended.
+const turnStatus: Record<string, Message['turn_status']> = {}
 function entry(kind: Message['kind'], data: Message['data'], turnId = TURN_1): Message {
   seq += 1
   return {
     seq,
     kind,
     turn_id: turnId,
+    turn_status: turnStatus[turnId] ?? 'completed',
     created_at: '2026-11-10T17:08:00Z',
     data,
     payload_omitted: data === null,
@@ -100,6 +103,77 @@ describe('fromHistory', () => {
     ]
     const items = fromHistory(messages, { activeTurnId: TURN_2 })
     expect(items.map((i) => i.kind === 'tool' && i.status)).toEqual(['done', 'running'])
+  })
+
+  it("marks a failed turn's unanswered tool calls interrupted", () => {
+    turnStatus[TURN_2] = 'failed'
+    const messages = [
+      assistant([{ type: 'tool_use', id: 'toolu_ok', name: 'Bash', input: {} }], TURN_1),
+      assistant(
+        [
+          { type: 'tool_use', id: 'toolu_done', name: 'Bash', input: {} },
+          { type: 'tool_use', id: 'toolu_cut', name: 'Bash', input: {} },
+        ],
+        TURN_2,
+      ),
+      toolResult('toolu_done', 'fine', false, TURN_2),
+    ]
+    delete turnStatus[TURN_2]
+
+    const items = fromHistory(messages)
+
+    expect(items.map((i) => i.kind === 'tool' && [i.id, i.status])).toEqual([
+      ['toolu_ok', 'done'],
+      ['toolu_done', 'done'],
+      ['toolu_cut', 'interrupted'],
+    ])
+  })
+
+  it("shows the agent's own interrupted result as interrupted and hides its placeholder", () => {
+    turnStatus[TURN_1] = 'failed'
+    const call = assistant([{ type: 'tool_use', id: 'toolu_cut', name: 'Bash', input: {} }])
+    delete turnStatus[TURN_1]
+    // Saved by the next turn, when the agent resumed.
+    const repair = entry(
+      'tool_result',
+      {
+        type: 'user',
+        toolDenialKind: 'interrupted',
+        message: {
+          role: 'user',
+          content: [
+            {
+              type: 'tool_result',
+              tool_use_id: 'toolu_cut',
+              content: '[Tool call interrupted: written for the agent]',
+              is_error: true,
+            },
+          ],
+        },
+      },
+      TURN_2,
+    )
+    const placeholder = entry(
+      'assistant',
+      {
+        type: 'assistant',
+        message: {
+          role: 'assistant',
+          model: '<synthetic>',
+          content: [{ type: 'text', text: 'No response requested.' }],
+        },
+      },
+      TURN_2,
+    )
+
+    const items = fromHistory([call, repair, placeholder, user('Go on', TURN_2)])
+
+    expect(items).toEqual([
+      expect.objectContaining({ id: 'toolu_cut', status: 'interrupted' }),
+      expect.objectContaining({ kind: 'user', text: 'Go on' }),
+    ])
+    // The text written for the agent is never shown.
+    expect(items[0]).not.toHaveProperty('result')
   })
 
   it('skips empty user text and tolerates malformed entries', () => {

@@ -9,7 +9,7 @@ from pydantic import TypeAdapter
 from redis.asyncio import Redis
 from redis.exceptions import ResponseError
 
-from agent_protocol import Event, TurnStatusEvent
+from agent_protocol import Event, LivenessEvent, TurnStatusEvent
 
 logger = logging.getLogger(__name__)
 
@@ -97,14 +97,18 @@ async def publish_events(
 async def publish_status(
     redis: Redis,
     turn_id: uuid.UUID,
-    status: Literal["running", "completed", "failed"],
+    status: Literal["running", "stopping", "completed", "failed"],
 ) -> None:
     """Add a ``turn_status`` event to the turn's stream; the API's own events.
 
-    ``running`` goes first (id ``0-1``, before any runner batch). ``completed`` and
-    ``failed`` end the stream: their auto-generated id (a timestamp) sorts after
-    every runner batch, nothing can be added after them, and the stream expires
-    ``FINISHED_TTL_S`` later. Status events carry ``seq`` 0.
+    ``running`` goes first (id ``0-1``, before any runner batch). The others get an
+    auto-generated id (a millisecond timestamp), which sorts after every runner
+    batch, so ``publish_events`` drops any batch still in flight from then on: the
+    runner of a ``stopping`` turn can't add to the stream. ``completed`` and
+    ``failed`` also end the stream, and it expires ``FINISHED_TTL_S`` later;
+    ``stopping`` doesn't end it. Ending a stream that has already ended adds
+    nothing, so the end may be announced again safely. Status events carry
+    ``seq`` 0.
 
     Args:
         redis: Redis client.
@@ -122,6 +126,15 @@ async def publish_status(
         except ResponseError as exc:
             if "equal or smaller" not in str(exc):
                 raise
+        return
+    if status == "stopping":
+        async with redis.pipeline(transaction=True) as pipe:
+            pipe.xadd(key, {_FIELD: payload})
+            pipe.expire(key, ACTIVE_TTL_S)
+            await pipe.execute()
+        return
+    top: Any = await redis.xrevrange(key, count=1)
+    if top and top[0][1].get(_FINAL_FIELD) == "1":
         return
     async with redis.pipeline(transaction=True) as pipe:
         pipe.xadd(key, {_FIELD: payload, _FINAL_FIELD: "1"})
@@ -187,6 +200,18 @@ def status_batch_json(status: Literal["completed", "failed"]) -> str:
         The events JSON, as ``StreamBatch.events_json`` carries it.
     """
     return _dump([TurnStatusEvent(seq=0, status=status)])
+
+
+def liveness_batch_json(*, responsive: bool) -> str:
+    """Build the JSON of a ``liveness`` batch, which the SSE route sends unstored.
+
+    Args:
+        responsive: Whether the runner has been heard from recently.
+
+    Returns:
+        The events JSON, as ``StreamBatch.events_json`` carries it.
+    """
+    return _dump([LivenessEvent(seq=0, responsive=responsive)])
 
 
 def _dump(events: Sequence[Event]) -> str:

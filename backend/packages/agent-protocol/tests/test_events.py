@@ -5,8 +5,10 @@ from pydantic import ValidationError
 
 from agent_protocol import (
     TURN_ENTRIES,
+    TURN_HEARTBEAT,
     EventBatch,
     Gap,
+    LivenessEvent,
     TextDelta,
     ToolInputDelta,
     ToolResult,
@@ -23,6 +25,8 @@ def test_event_batch_parses_every_event_type():
         ToolResult(seq=3, tool_use_id="toolu_1", content="ok", truncated=True),
         Gap(seq=4, dropped=12),
         TurnStatusEvent(seq=5, status="completed"),
+        TurnStatusEvent(seq=0, status="stopping"),
+        LivenessEvent(seq=0, responsive=False),
     ]
 
     restored = EventBatch.model_validate_json(
@@ -46,3 +50,6 @@ def test_route_templates_format():
     turn_id = uuid.uuid4()
 
     assert TURN_ENTRIES.format(turn_id=turn_id) == f"/internal/turns/{turn_id}/entries"
+    assert (
+        TURN_HEARTBEAT.format(turn_id=turn_id) == f"/internal/turns/{turn_id}/heartbeat"
+    )

@@ -16,10 +16,20 @@ export interface LiveState {
   /** Characters of text and tool input streamed, for the "≈ tokens" estimate. */
   streamedChars: number
   toolCount: number
+  /** False while the agent has been silent for a while. */
+  responsive: boolean
 }
 
 export function initialLive(status: Turn['status'] = 'starting'): LiveState {
-  return { items: [], lastSeq: -1, status, hadGap: false, streamedChars: 0, toolCount: 0 }
+  return {
+    items: [],
+    lastSeq: -1,
+    status,
+    hadGap: false,
+    streamedChars: 0,
+    toolCount: 0,
+    responsive: true,
+  }
 }
 
 /** Parse a possibly half-written JSON object; undefined while nothing parses yet. */
@@ -61,8 +71,8 @@ function updateTool(
 
 /** Apply one live event. Pure: returns a new state, or the same one if nothing changed. */
 export function liveReducer(state: LiveState, event: TurnEvent): LiveState {
-  if (event.type !== 'turn_status') {
-    // The API's turn_status events all carry seq 0; only runner events are numbered.
+  if (event.type !== 'turn_status' && event.type !== 'liveness') {
+    // The API's own events all carry seq 0; only runner events are numbered.
     if (event.seq <= state.lastSeq) return state
     state = { ...state, lastSeq: event.seq }
   }
@@ -123,6 +133,8 @@ export function liveReducer(state: LiveState, event: TurnEvent): LiveState {
     }
     case 'turn_status': {
       if (event.status === 'running') return { ...state, status: 'running' }
+      // The agent's work is being stopped: the turn is still active.
+      if (event.status === 'stopping') return { ...state, status: 'stopping' }
       // The turn is over: nothing is still streaming or running.
       const items = settle(state.items).map((item) =>
         item.kind === 'tool' && (item.status === 'input' || item.status === 'running')
@@ -131,6 +143,10 @@ export function liveReducer(state: LiveState, event: TurnEvent): LiveState {
       )
       return { ...state, status: event.status, items }
     }
+    case 'liveness':
+      return event.responsive === state.responsive
+        ? state
+        : { ...state, responsive: event.responsive }
     case 'gap':
       return { ...state, hadGap: true }
   }

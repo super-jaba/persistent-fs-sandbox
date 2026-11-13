@@ -17,6 +17,15 @@ function StatusIcon({ status }: { status: ToolItem['status'] }) {
       return (
         <ErrorIcon className={styles.failed} role="img" aria-label="Failed" aria-hidden={false} />
       )
+    case 'interrupted':
+      return (
+        <ErrorIcon
+          className={styles.interrupted}
+          role="img"
+          aria-label="Interrupted"
+          aria-hidden={false}
+        />
+      )
   }
 }
 
@@ -51,6 +60,9 @@ export const ToolCard = memo(function ToolCard({ item }: { item: ToolItem }) {
           </span>
         )}
         {item.status === 'error' && <span className={styles.toolMetaError}>error</span>}
+        {item.status === 'interrupted' && (
+          <span className={styles.toolMetaInterrupted}>interrupted</span>
+        )}
         {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
       </button>
       {open && (
@@ -69,6 +81,9 @@ export const ToolCard = memo(function ToolCard({ item }: { item: ToolItem }) {
 })
 
 function ToolResult({ item }: { item: ToolItem }) {
+  if (item.status === 'interrupted') {
+    return <div className={styles.resultEmpty}>The tool was interrupted.</div>
+  }
   if (item.result === undefined) {
     return <div className={styles.resultEmpty}>No output saved.</div>
   }
