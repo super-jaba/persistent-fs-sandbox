@@ -54,9 +54,10 @@ MESSAGE_KINDS = (
 _TURN_LOCK_INDEX = "uq_turns_one_active_per_conversation"
 # A starting turn's deadline: the launch has this long to get the runner going.
 LAUNCH_BUDGET_S = 600
-# First look at a running turn: the runner's boot and load() take up to a minute,
-# and it heartbeats from then on.
-BOOT_S = 180
+# First look at a running turn. The runner heartbeats from its start, before it
+# loads the history, so this only covers starting it and writing its pid file
+# (under a second); until then the probe would find no runner and call it dead.
+BOOT_S = 60
 # A running turn's deadline is its time limit plus this, so the runner's own
 # timeout normally ends it first.
 HARD_GRACE_S = 120
