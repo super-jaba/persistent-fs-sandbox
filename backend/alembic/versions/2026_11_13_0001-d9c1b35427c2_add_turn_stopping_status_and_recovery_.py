@@ -30,7 +30,7 @@ def upgrade() -> None:
     op.drop_index(
         op.f("uq_turns_active_conversation"),
         table_name="turns",
-        postgresql_where="((status)::text = ANY ((ARRAY['starting'::character varying, 'running'::character varying])::text[]))",
+        postgresql_where=sa.text("status IN ('starting', 'running')"),
     )
     op.create_index(
         "ix_turns_check_at",
@@ -67,7 +67,7 @@ def downgrade() -> None:
         "turns",
         ["conversation_id"],
         unique=True,
-        postgresql_where="((status)::text = ANY ((ARRAY['starting'::character varying, 'running'::character varying])::text[]))",
+        postgresql_where=sa.text("status IN ('starting', 'running')"),
     )
     op.drop_column("turns", "deadline_at")
     op.drop_column("turns", "check_at")
