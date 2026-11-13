@@ -3,7 +3,7 @@
 from pathlib import Path
 from typing import Any, Literal, Self
 
-from pydantic import SecretStr, field_validator, model_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 type LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
@@ -23,6 +23,8 @@ class Settings(BaseSettings):
         SAVE_RETRY_S: How long a call to the API is retried on 5xx, 429, timeouts
             and network errors before the runner gives up on it, in seconds.
         REQUEST_TIMEOUT_S: Timeout for each single HTTP request, in seconds.
+        HEARTBEAT_INTERVAL_S: How often the runner tells the API it is alive, in
+            seconds. The API probes a runner it hasn't heard from in 60 s.
         HOOK_TIMEOUT_S: Timeout the CLI gives each save-point hook, in seconds.
             Must exceed ``SAVE_RETRY_S + REQUEST_TIMEOUT_S``: a hook that times
             out is skipped, which would silently turn the save point off.
@@ -39,6 +41,7 @@ class Settings(BaseSettings):
     WORKSPACE_DIR: Path = Path("/workspace")
     SAVE_RETRY_S: float = 30.0
     REQUEST_TIMEOUT_S: float = 30.0
+    HEARTBEAT_INTERVAL_S: float = Field(default=15.0, gt=0)
     HOOK_TIMEOUT_S: float = 90.0
     LOG_LEVEL: LogLevel = "INFO"
     SANDBOX_AUTH: SecretStr | None = None

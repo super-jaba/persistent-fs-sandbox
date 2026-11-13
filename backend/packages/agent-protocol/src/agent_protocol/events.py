@@ -87,15 +87,31 @@ class ToolResult(_Event):
 class TurnStatusEvent(_Event):
     """The turn's status changed. ``completed`` and ``failed`` end the stream.
 
-    Only the API sends these: ``running`` once the sandbox is up, then the outcome
-    when the runner reports it or the API fails the turn. The runner never does.
+    Only the API sends these: ``running`` once the sandbox is up; ``stopping`` when
+    the turn is being failed or cancelled and its sandbox deleted; then the outcome.
+    The runner never does.
 
     Attributes:
         status: The new status.
     """
 
     type: Literal["turn_status"] = "turn_status"
-    status: Literal["running", "completed", "failed"]
+    status: Literal["running", "stopping", "completed", "failed"]
+
+
+class LivenessEvent(_Event):
+    """The agent went quiet for a while, or was heard from again.
+
+    Only the API sends these, in the SSE stream; they aren't stored in it, so they
+    have no stream id. Carries ``seq`` 0, like ``TurnStatusEvent``.
+
+    Attributes:
+        responsive: False once the runner has been silent for a while; True when
+            it is heard from again.
+    """
+
+    type: Literal["liveness"] = "liveness"
+    responsive: bool
 
 
 class Gap(_Event):
@@ -110,7 +126,13 @@ class Gap(_Event):
 
 
 Event = Annotated[
-    TextDelta | ToolStart | ToolInputDelta | ToolResult | TurnStatusEvent | Gap,
+    TextDelta
+    | ToolStart
+    | ToolInputDelta
+    | ToolResult
+    | TurnStatusEvent
+    | LivenessEvent
+    | Gap,
     Field(discriminator="type"),
 ]
 

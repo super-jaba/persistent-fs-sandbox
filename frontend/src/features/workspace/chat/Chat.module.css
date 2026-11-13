@@ -246,9 +246,14 @@
 }
 
 .toolMetaLive,
-.toolMetaError {
+.toolMetaError,
+.toolMetaInterrupted {
   flex: none;
   font-size: 12px;
+}
+
+.toolMetaInterrupted {
+  color: var(--color-warning-text);
 }
 
 .toolMetaLive {
@@ -267,6 +272,11 @@
 .failed {
   flex: none;
   color: var(--color-danger);
+}
+
+.interrupted {
+  flex: none;
+  color: var(--color-warning-strong);
 }
 
 .toolBody {
@@ -347,12 +357,14 @@
 }
 
 .statusLabel[data-status='starting'],
-.statusLabel[data-status='running'] {
+.statusLabel[data-status='running'],
+.statusLabel[data-status='stopping'] {
   color: var(--color-warning-text);
 }
 
 .statusLabel[data-status='starting'] .statusDot,
-.statusLabel[data-status='running'] .statusDot {
+.statusLabel[data-status='running'] .statusDot,
+.statusLabel[data-status='stopping'] .statusDot {
   background: var(--color-warning-dot);
 }
 
@@ -366,6 +378,11 @@
 
 .statusConnection {
   margin-left: auto;
+}
+
+.statusAction {
+  height: 24px;
+  font-size: 12px;
 }
 
 /* Composer */

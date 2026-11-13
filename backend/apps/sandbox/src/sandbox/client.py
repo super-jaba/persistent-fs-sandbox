@@ -19,6 +19,7 @@ from agent_protocol import (
     TURN_COMPLETE,
     TURN_ENTRIES,
     TURN_EVENTS,
+    TURN_HEARTBEAT,
     EntryAck,
     EntryBatch,
     EventBatch,
@@ -35,6 +36,8 @@ _MAX_DELAY_S = 8.0
 _CONNECT_TIMEOUT_S = 10.0
 # Live events are a preview: a slow POST is dropped rather than waited for.
 _EVENTS_TIMEOUT_S = 5.0
+# A heartbeat is sent every few seconds; a slow one is dropped, the next follows.
+_HEARTBEAT_TIMEOUT_S = 5.0
 
 
 class _RetryableStatus(Exception):
@@ -195,6 +198,26 @@ class ApiClient:
             _raise_for_status(response)
         except _RetryableStatus as exc:
             raise RunnerError(str(exc)) from exc
+
+    async def heartbeat(self) -> None:
+        """Tell the API this runner is alive; one attempt, never retried.
+
+        Any failure other than a 409 is logged and ignored: the next heartbeat
+        follows a few seconds later.
+
+        Raises:
+            Superseded: The turn is no longer running.
+        """
+        try:
+            response = await self._http.post(
+                TURN_HEARTBEAT.format(turn_id=self._turn_id),
+                timeout=_HEARTBEAT_TIMEOUT_S,
+            )
+            _raise_for_status(response)
+        except Superseded:
+            raise
+        except Exception as exc:
+            logger.debug("Heartbeat failed: %r", exc)
 
     async def complete(self, result: TurnResult) -> None:
         """Report how the turn ended.

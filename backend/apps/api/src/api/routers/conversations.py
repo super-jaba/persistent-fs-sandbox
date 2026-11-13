@@ -67,8 +67,8 @@ class ConversationResponse(BaseModel):
         examples=["2026-11-10T17:08:00Z"],
     )
     active_turn: TurnResponse | None = Field(
-        description="The turn in progress (`starting` or `running`); null when "
-        "the conversation is ready for a new message."
+        description="The turn in progress (`starting`, `running` or `stopping`); "
+        "null when the conversation is ready for a new message."
     )
 
 
@@ -104,6 +104,14 @@ class MessageResponse(BaseModel):
     turn_id: uuid.UUID = Field(
         description="Turn the entry was recorded in.",
         examples=["0196f7a2-5c1e-7b3a-9d4f-2a6b8c0e1f35"],
+    )
+    turn_status: Literal["starting", "running", "stopping", "completed", "failed"] = (
+        Field(
+            description="Current status of that turn, as in **Get a turn**. A tool "
+            "call with no result in a `failed` turn was interrupted: it may not "
+            "have run, may have partly run, or may have finished.",
+            examples=["completed"],
+        )
     )
     created_at: datetime = Field(
         description="When the entry was saved, as an ISO 8601 timestamp with a "

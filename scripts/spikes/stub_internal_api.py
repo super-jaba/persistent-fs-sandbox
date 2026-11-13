@@ -5,7 +5,7 @@ Each run plays the API for ONE turn of ONE conversation:
 
 1. It writes a turn.json (fresh turn id and token; the conversation's session id
    from the state file, if a previous turn saved one).
-2. It serves the four agent_protocol routes for that turn, storing entries in the
+2. It serves the agent_protocol routes for that turn, storing entries in the
    state file (deduped by uuid, like core's ingest).
 3. Restart it with the same --state for the next turn (resume).
 
@@ -20,6 +20,7 @@ Switches for the failure-path checks:
     --fail-entries-after N  answer 503 to every entries POST after the first N
     --conflict              answer 409 to every entries POST (turn superseded)
     --empty-history         return no entries on load (history missing)
+    --conflict-heartbeat    answer 409 to every heartbeat (turn being stopped)
 
 It logs every request, the entry types of each saved batch, and (spike 3) any
 tool_result whose tool_use it hasn't received yet.
@@ -44,6 +45,7 @@ from agent_protocol import (
     TURN_COMPLETE,
     TURN_ENTRIES,
     TURN_EVENTS,
+    TURN_HEARTBEAT,
     EntryAck,
     EntryBatch,
     EventBatch,
@@ -187,6 +189,15 @@ def build_app(args: argparse.Namespace) -> FastAPI:
         check(authorization, turn_id)
         logger.info("%s events: %d", stamp(), len(batch.events))
 
+    @app.post(TURN_HEARTBEAT, status_code=204)
+    async def heartbeat(
+        turn_id: uuid.UUID, authorization: str | None = Header(None)
+    ) -> None:
+        check(authorization, turn_id)
+        if args.conflict_heartbeat or turn["status"] != "running":
+            raise HTTPException(409, "turn not running")
+        logger.info("%s heartbeat", stamp())
+
     return app
 
 
@@ -230,6 +241,7 @@ def main() -> None:
     parser.add_argument("--fail-entries-after", type=int)
     parser.add_argument("--conflict", action="store_true")
     parser.add_argument("--empty-history", action="store_true")
+    parser.add_argument("--conflict-heartbeat", action="store_true")
     args = parser.parse_args()
     args.base_url = args.base_url or f"http://{args.host}:{args.port}"
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s: %(message)s")

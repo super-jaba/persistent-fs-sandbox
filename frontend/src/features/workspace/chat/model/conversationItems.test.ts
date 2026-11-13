@@ -12,6 +12,7 @@ function message(seq: number, kind: Message['kind'], turnId: string, content: un
     seq,
     kind,
     turn_id: turnId,
+    turn_status: turnId === ACTIVE ? 'running' : 'completed',
     created_at: '2026-11-10T17:08:00Z',
     data: { message: { role: kind === 'assistant' ? 'assistant' : 'user', content } },
     payload_omitted: false,

@@ -2,6 +2,7 @@ import json
 import logging
 import uuid
 from collections.abc import AsyncIterator, Mapping, Sequence
+from datetime import timedelta
 from typing import Any
 
 from sqlalchemy import func, select, update
@@ -50,7 +51,15 @@ MESSAGE_KINDS = (
     EntryKind.COMPACT_SUMMARY,
 )
 # Name of the partial unique index on turns that is the turn lock.
-_TURN_LOCK_INDEX = "uq_turns_active_conversation"
+_TURN_LOCK_INDEX = "uq_turns_one_active_per_conversation"
+# A starting turn's deadline: the launch has this long to get the runner going.
+LAUNCH_BUDGET_S = 600
+# First look at a running turn: the runner's boot and load() take up to a minute,
+# and it heartbeats from then on.
+BOOT_S = 180
+# A running turn's deadline is its time limit plus this, so the runner's own
+# timeout normally ends it first.
+HARD_GRACE_S = 120
 # Rows fetched per round trip while streaming a transcript.
 _LOAD_BATCH_SIZE = 100
 
@@ -129,9 +138,10 @@ async def start_turn(
 ) -> Turn:
     """Record a new user message as a ``starting`` turn.
 
-    The turn lock (a partial unique index) admits one starting or running turn
-    per conversation, so concurrent calls can't both succeed. The turn has no
-    runner token yet; ``set_turn_running`` issues one when it is launched.
+    The turn lock (a partial unique index) admits one active turn per
+    conversation, so concurrent calls can't both succeed. The turn has no runner
+    token yet; ``set_turn_running`` issues one when it is launched. It must be
+    running within ``LAUNCH_BUDGET_S``, or the recovery loop stops it.
 
     Args:
         session: Session to write with. It is committed on success.
@@ -158,7 +168,13 @@ async def start_turn(
         session, conversation_id=conversation_id, user_id=user_id
     )
 
-    turn = Turn(conversation_id=conversation.id, prompt=prompt)
+    budget = func.now() + timedelta(seconds=LAUNCH_BUDGET_S)
+    turn = Turn(
+        conversation_id=conversation.id,
+        prompt=prompt,
+        deadline_at=budget,
+        check_at=budget,
+    )
     session.add(turn)
     try:
         await session.commit()
@@ -169,12 +185,14 @@ async def start_turn(
                 f"Conversation {conversation_id} already has a turn in progress."
             ) from exc
         raise
+    # Load the server-computed times, so callers don't trigger IO reading them.
+    await session.refresh(turn)
     logger.info("Started turn %s in conversation %s", turn.id, conversation_id)
     return turn
 
 
 async def set_turn_running(
-    session: AsyncSession, *, turn_id: uuid.UUID, sandbox_id: str
+    session: AsyncSession, *, turn_id: uuid.UUID, sandbox_id: str, timeout_s: int
 ) -> tuple[Turn, str]:
     """Move a ``starting`` turn to ``running`` and issue its runner's token.
 
@@ -182,12 +200,15 @@ async def set_turn_running(
     goes into it, and the runner is only let in once the turn is ``running``.
     Issuing the token here rather than in ``start_turn`` means whoever launches
     the turn holds it, and each launch gets its own. Sets ``last_seen_at``, so a
-    runner that never reaches its first save point is judged from here.
+    runner that never reaches its first save point is judged from here. Sets the
+    turn's deadline to ``timeout_s`` plus ``HARD_GRACE_S`` from now, and has the
+    recovery loop first look at it ``BOOT_S`` from now.
 
     Args:
         session: Session to write with. It is committed on success.
         turn_id: Id of the turn.
         sandbox_id: Id of the sandbox created for the turn.
+        timeout_s: The turn's time limit (``TurnSpec.timeout_s``), in seconds.
 
     Returns:
         The turn, and the bearer token for its runner. The token is not stored and
@@ -206,6 +227,8 @@ async def set_turn_running(
             sandbox_id=sandbox_id,
             token_hash=token_hash,
             last_seen_at=func.now(),
+            deadline_at=func.now() + timedelta(seconds=timeout_s + HARD_GRACE_S),
+            check_at=func.now() + timedelta(seconds=BOOT_S),
         )
         .returning(Turn)
         .execution_options(populate_existing=True)
@@ -249,7 +272,8 @@ async def get_turn(
 async def get_active_turn(
     session: AsyncSession, *, conversation_id: uuid.UUID
 ) -> Turn | None:
-    """Fetch the conversation's ``starting`` or ``running`` turn, if it has one.
+    """Fetch the conversation's active turn (``starting``, ``running`` or
+    ``stopping``), if it has one.
 
     The turn lock guarantees there is at most one. Ownership isn't checked: get
     the conversation with ``get_conversation`` first.
@@ -445,8 +469,11 @@ async def complete_turn(
 ) -> Turn:
     """Record the result a turn's runner reports and finish the turn.
 
-    The sandbox is not released here; the caller does that with the returned
-    turn's ``sandbox_id``.
+    ``completed`` is stored as is. ``failed`` is stored as ``stopping``, with the
+    result kept: the recovery loop makes it ``failed`` once the sandbox is gone,
+    since a tool the runner started may still be running there. Either way the
+    recovery loop is due to look at the turn at once, and deletes the sandbox; the
+    caller only announces the new status.
 
     The conversation's ``session_id`` is never set here, only by
     ``ingest_entries``: a session with no saved entries can't be resumed, and
@@ -464,7 +491,7 @@ async def complete_turn(
         usage: Token usage reported by the SDK.
 
     Returns:
-        The finished turn.
+        The turn, ``completed`` or ``stopping``.
 
     Raises:
         ValueError: If ``status`` is not a finished status.
@@ -487,57 +514,86 @@ async def complete_turn(
             stored_session_id,
         )
 
-    turn.status = status
+    if status == TurnStatus.COMPLETED:
+        turn.status = TurnStatus.COMPLETED
+        turn.finished_at = func.now()
+    else:
+        turn.status = TurnStatus.STOPPING
     turn.stop_reason = stop_reason
     turn.result_subtype = result_subtype
     turn.usage = usage
-    turn.finished_at = func.now()
+    turn.check_at = func.now()
     await session.commit()
-    # Load the server-set finished_at, so callers don't trigger IO reading it.
+    # Load the server-set times, so callers don't trigger IO reading them.
     await session.refresh(turn)
-    logger.info("Turn %s finished as %s (stop_reason=%s)", turn_id, status, stop_reason)
+    logger.info("Turn %s reported %s (stop_reason=%s)", turn_id, status, stop_reason)
     return turn
 
 
-async def fail_turn(
+async def stop_turn(
     session: AsyncSession, *, turn_id: uuid.UUID, stop_reason: TurnStopReason
 ) -> Turn | None:
-    """End a ``starting`` or ``running`` turn as ``failed`` on the API's side.
+    """Move a ``starting`` or ``running`` turn to ``stopping`` on the API's side.
 
-    For when the runner can't report, e.g. the launch failed. Needs no token. Takes
-    the same locks as ``complete_turn`` (conversation, then turn), so it can't
-    overwrite a result the runner reports at the same moment: whichever commits
-    first wins, and the other finds the turn finished.
+    For when the runner can't report (the launch failed, the runner is lost, the
+    turn ran past its deadline) or the user cancels. Needs no token. From then on
+    every runner write gets ``TurnNotActiveError``. The recovery loop is due to
+    look at the turn at once: it deletes the sandbox, then makes the turn
+    ``failed``. Takes the same locks as ``complete_turn`` (conversation, then
+    turn), so it can't overwrite a result the runner reports at the same moment:
+    whichever commits first wins, and the other finds the turn no longer running.
 
     Args:
         session: Session to write with. It is committed when the turn changes.
         turn_id: Id of the turn.
-        stop_reason: Why it failed.
+        stop_reason: Why it stops.
 
     Returns:
-        The failed turn, or None if it had already finished (nothing changed).
+        The stopping turn, or None if it was already stopping or finished (nothing
+        changed).
 
     Raises:
         TurnNotFoundError: If no turn has this id.
     """
-    turn = await session.get(Turn, turn_id)
-    if turn is None:
-        raise TurnNotFoundError(f"Turn {turn_id} not found.")
-    await session.get(
-        Conversation,
-        turn.conversation_id,
-        with_for_update=True,
-        populate_existing=True,
-    )
-    turn = await session.get(Turn, turn_id, populate_existing=True)
-    if turn is None or turn.status not in ACTIVE_TURN_STATUSES:
+    turn = await _lock_turn(session, turn_id=turn_id)
+    if turn.status not in (TurnStatus.STARTING, TurnStatus.RUNNING):
         return None
-    turn.status = TurnStatus.FAILED
+    turn.status = TurnStatus.STOPPING
     turn.stop_reason = stop_reason
-    turn.finished_at = func.now()
+    turn.check_at = func.now()
     await session.commit()
     await session.refresh(turn)
-    logger.info("Turn %s failed (stop_reason=%s)", turn_id, stop_reason)
+    logger.info("Turn %s is stopping (stop_reason=%s)", turn_id, stop_reason)
+    return turn
+
+
+async def finish_stopped_turn(
+    session: AsyncSession, *, turn_id: uuid.UUID
+) -> Turn | None:
+    """Make a ``stopping`` turn ``failed``, once its sandbox is confirmed gone.
+
+    Only the recovery loop calls this. The recovery loop is due to look at the
+    turn once more, to announce the end and confirm no sandbox is left.
+
+    Args:
+        session: Session to write with. It is committed when the turn changes.
+        turn_id: Id of the turn.
+
+    Returns:
+        The failed turn, or None if it wasn't ``stopping`` (nothing changed).
+
+    Raises:
+        TurnNotFoundError: If no turn has this id.
+    """
+    turn = await _lock_turn(session, turn_id=turn_id)
+    if turn.status != TurnStatus.STOPPING:
+        return None
+    turn.status = TurnStatus.FAILED
+    turn.finished_at = func.now()
+    turn.check_at = func.now()
+    await session.commit()
+    await session.refresh(turn)
+    logger.info("Turn %s failed (stop_reason=%s)", turn_id, turn.stop_reason)
     return turn
 
 
@@ -572,8 +628,9 @@ async def list_messages(
     conversation = await get_conversation(
         session, conversation_id=conversation_id, user_id=user_id
     )
-    rows = await session.scalars(
-        select(SessionEntry)
+    rows = await session.execute(
+        select(SessionEntry, Turn.status)
+        .join(Turn, Turn.id == SessionEntry.turn_id)
         .where(
             SessionEntry.conversation_id == conversation.id,
             SessionEntry.kind.in_(MESSAGE_KINDS),
@@ -587,11 +644,12 @@ async def list_messages(
             seq=row.seq,
             kind=row.kind,
             turn_id=row.turn_id,
+            turn_status=turn_status,
             created_at=row.created_at,
             data=row.data,
             payload_omitted=row.payload_ref is not None,
         )
-        for row in rows
+        for row, turn_status in rows
     ]
 
 
@@ -616,6 +674,23 @@ async def _lock_running_turn(
     if turn is None or turn.status != TurnStatus.RUNNING:
         raise TurnNotActiveError(f"Turn {turn_id} is not running.")
     return turn, conversation
+
+
+async def _lock_turn(session: AsyncSession, *, turn_id: uuid.UUID) -> Turn:
+    turn = await session.get(Turn, turn_id)
+    if turn is None:
+        raise TurnNotFoundError(f"Turn {turn_id} not found.")
+    # Conversation, then turn, like _lock_running_turn.
+    await session.get(
+        Conversation,
+        turn.conversation_id,
+        with_for_update=True,
+        populate_existing=True,
+    )
+    turn = await session.get(Turn, turn_id, populate_existing=True)
+    if turn is None:
+        raise TurnNotFoundError(f"Turn {turn_id} not found.")
+    return turn
 
 
 def _claim_session_id(conversation: Conversation, session_id: str) -> None:

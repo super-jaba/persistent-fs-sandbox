@@ -8,34 +8,34 @@ from redis.asyncio import Redis
 
 from core.conversations import (
     TurnLaunchConfig,
-    announce_turn_end,
-    fail_turn,
+    announce_turn_stopping,
     launch_turn,
-    release_turn_sandbox,
+    stop_turn,
 )
 from core.infra.azure import AzureInfra
 from core.infra.database import DatabaseSessionManager
-from core.infra.database.tables import TurnStatus, TurnStopReason
+from core.infra.database.tables import TurnStopReason
 
 logger = logging.getLogger(__name__)
 
-# How long shutdown waits for launches and releases in flight. ACA gives a
-# replica 30 s between SIGTERM and SIGKILL.
+# How long shutdown waits for launches in flight. ACA gives a replica 30 s between
+# SIGTERM and SIGKILL.
 SHUTDOWN_WAIT_S = 25.0
 
 
 class TurnLauncher:
-    """Starts turns in their sandboxes and deletes the sandboxes afterwards.
+    """Starts turns in their sandboxes.
 
-    Both run as background tasks of this API process, so a request never waits
-    for a sandbox. At most ``concurrency`` launches run at once; the rest queue.
-    Shutdown waits up to ``SHUTDOWN_WAIT_S`` for tasks in flight.
+    Launches run as background tasks of this API process, so a request never
+    waits for a sandbox. At most ``concurrency`` launches run at once; the rest
+    queue. Shutdown waits up to ``SHUTDOWN_WAIT_S`` for tasks in flight. Sandboxes
+    are deleted by the recovery loop (``core.conversations.run_recovery``), not
+    here.
 
     Example::
 
         launcher = TurnLauncher(db, azure, redis, config, concurrency=20)
         launcher.launch(turn.id)  # after start_turn commits
-        launcher.release(turn.id, turn.sandbox_id)  # after complete_turn
         await launcher.aclose()  # at shutdown
     """
 
@@ -55,7 +55,7 @@ class TurnLauncher:
             azure: Azure clients.
             redis: Redis client for the turns' live events.
             config: How turns are run. None when the API has no
-                ``INTERNAL_BASE_URL``: every turn then fails at launch.
+                ``INTERNAL_BASE_URL``: every turn is then stopped at launch.
             concurrency: Most launches in flight at once.
         """
         self._db = db
@@ -72,18 +72,6 @@ class TurnLauncher:
             turn_id: Id of the turn; ``start_turn`` must have committed it.
         """
         self._spawn(self._launch(turn_id), f"launch-{turn_id}")
-
-    def release(self, turn_id: uuid.UUID, sandbox_id: str | None) -> None:
-        """Start deleting a finished turn's sandbox in the background.
-
-        Args:
-            turn_id: Id of the turn.
-            sandbox_id: Its sandbox, if known (``Turn.sandbox_id``).
-        """
-        self._spawn(
-            release_turn_sandbox(self._azure, turn_id=turn_id, sandbox_id=sandbox_id),
-            f"release-{turn_id}",
-        )
 
     async def aclose(self) -> None:
         """Wait for the tasks in flight, then cancel any that are still running."""
@@ -102,11 +90,11 @@ class TurnLauncher:
                     "Can't launch turn %s: API_INTERNAL_BASE_URL is not set", turn_id
                 )
                 async with self._db.session() as session:
-                    failed = await fail_turn(
+                    stopped = await stop_turn(
                         session, turn_id=turn_id, stop_reason=TurnStopReason.ERROR
                     )
-                if failed:
-                    await announce_turn_end(self._redis, turn_id, TurnStatus.FAILED)
+                if stopped:
+                    await announce_turn_stopping(self._redis, turn_id)
                 return
             await launch_turn(
                 self._db,

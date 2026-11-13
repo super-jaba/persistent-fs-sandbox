@@ -10,6 +10,7 @@ from core.streams import (
     cache_turn_auth,
     cached_turn_auth,
     forget_turn_auth,
+    heartbeat_age,
     publish_status,
 )
 
@@ -18,6 +19,9 @@ from .errors import InvalidTurnTokenError
 from .tokens import hash_turn_token
 
 logger = logging.getLogger(__name__)
+
+# A runner silent this long (it heartbeats every 15 s) shows as unresponsive.
+UNRESPONSIVE_S = 45
 
 
 async def announce_turn_running(redis: Redis, turn: Turn) -> None:
@@ -57,6 +61,46 @@ async def announce_turn_end(
         await forget_turn_auth(redis, turn_id)
     except Exception:
         logger.exception("Couldn't publish the end of turn %s", turn_id)
+
+
+async def announce_turn_stopping(redis: Redis, turn_id: uuid.UUID) -> None:
+    """Publish that a turn is stopping, and drop its cached token.
+
+    Dropping the token is what shuts the runner out of the live events and
+    heartbeat routes: they then check the database, find the turn no longer
+    running, and answer 409. Never raises: a Redis error is logged, and the
+    recovery loop drops the token again when it handles the stopping turn.
+
+    Args:
+        redis: Redis client.
+        turn_id: Id of the turn, as ``stop_turn`` or ``complete_turn`` left it.
+    """
+    try:
+        await forget_turn_auth(redis, turn_id)
+        await publish_status(redis, turn_id, "stopping")
+    except Exception:
+        logger.exception("Couldn't publish that turn %s is stopping", turn_id)
+
+
+async def runner_responsive(redis: Redis, turn_id: uuid.UUID) -> bool:
+    """Tell whether a turn's runner has been heard from lately, for the UI.
+
+    Only a hint: the recovery loop decides whether a runner is lost. Never raises.
+
+    Args:
+        redis: Redis client.
+        turn_id: Id of the turn.
+
+    Returns:
+        False if its last heartbeat is older than ``UNRESPONSIVE_S``; True
+        otherwise, including when there is none or Redis can't be read.
+    """
+    try:
+        age = await heartbeat_age(redis, turn_id)
+    except Exception:
+        logger.warning("Couldn't read the heartbeat of turn %s", turn_id, exc_info=True)
+        return True
+    return age is None or age <= UNRESPONSIVE_S
 
 
 async def authorize_turn_events(

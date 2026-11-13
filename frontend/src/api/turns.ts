@@ -9,6 +9,11 @@ export function sendMessage(conversationId: string, prompt: string): Promise<Tur
   })
 }
 
+/** Stop a turn in progress; it is `stopping` until the agent's work has stopped. */
+export function stopTurn(id: string): Promise<Turn> {
+  return request(`/turns/${encodeURIComponent(id)}/stop`, { method: 'POST' })
+}
+
 export function getTurn(id: string, signal?: AbortSignal): Promise<Turn> {
   return request(`/turns/${encodeURIComponent(id)}`, { signal })
 }

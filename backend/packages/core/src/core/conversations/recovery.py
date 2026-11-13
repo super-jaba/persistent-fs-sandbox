@@ -1,0 +1,329 @@
+"""The recovery loop: ends turns their runner can't, and deletes their sandboxes.
+
+Each API replica runs ``run_recovery``. It claims turns whose ``check_at`` has
+passed (``schedule.py``) and acts on each one's current status (``check_turn``).
+A runner's heartbeat is evidence, never a verdict: a turn is failed as lost only
+when a probe of its sandbox finds the runner dead, or alive but silent for long.
+A stopping turn becomes ``failed`` only once its sandbox is confirmed gone, so
+nothing can still be changing the workspace when the conversation unlocks.
+Handling is at least once, and every step is safe to repeat.
+"""
+
+import asyncio
+import logging
+import shlex
+import uuid
+from typing import Literal
+
+from redis.asyncio import Redis
+
+from core.infra.azure import AzureInfra
+from core.infra.database import DatabaseSessionManager
+from core.infra.database.tables import TurnStatus, TurnStopReason
+from core.streams import forget_turn_auth, heartbeat_age
+
+from .actions import finish_stopped_turn, stop_turn
+from .launch import TURN_LABEL, TURNS_DIR
+from .live import announce_turn_end, announce_turn_stopping
+from .schedule import (
+    DueTurn,
+    claim_due_turns,
+    clear_turn_check,
+    reschedule_turn,
+    schedule_unscheduled_turns,
+)
+
+logger = logging.getLogger(__name__)
+
+type Probe = Literal["alive", "dead", "unknown"]
+
+# A heartbeat older than this has the runner probed. The runner sends one every
+# 15 s.
+LEASE_S = 60
+# A runner the probe finds alive, whose heartbeat is this old, is failed as lost:
+# it is wedged.
+SILENT_ALIVE_MAX_S = 300
+# For this long after the loop starts, a stale heartbeat only has the turn looked
+# at again: after an outage of every API replica, all heartbeats look stale until
+# the runners send the next one.
+STARTUP_GRACE_S = 60
+# How long a claim lasts (the visibility timeout), and the most time spent on one
+# turn; the second must be well under the first.
+CLAIM_S = 120
+ITEM_TIMEOUT_S = 60
+# How often due turns are claimed, and the most claimed at once.
+POLL_S = 2
+CLAIM_LIMIT = 50
+# When to look again: while a sandbox is being deleted; after a probe found the
+# runner alive or couldn't tell; at the soonest.
+DELETE_RECHECK_S = 15
+RECHECK_S = 30
+MIN_RECHECK_S = 5
+
+
+async def probe_runner(infra: AzureInfra, *, turn_id: uuid.UUID) -> Probe:
+    """Check whether a turn's runner process is still alive in its sandbox.
+
+    Args:
+        infra: Azure clients.
+        turn_id: Id of the turn.
+
+    Returns:
+        ``dead`` if the turn has no Running sandbox, or the runner's process is
+        gone; ``alive`` if it is still there; ``unknown`` if Azure couldn't tell
+        (an error or throttling).
+    """
+    try:
+        refs = await infra.sandboxes.list_sandboxes(labels={TURN_LABEL: turn_id.hex})
+        running = [ref for ref in refs if ref.state.lower() == "running"]
+        if not running:
+            return "dead"
+        pid_file = shlex.quote(f"{TURNS_DIR}/{turn_id}.pid")
+        result = await infra.sandboxes.exec(
+            running[0].id, f'kill -0 "$(cat {pid_file})"'
+        )
+    except Exception:
+        logger.warning("Couldn't probe the runner of turn %s", turn_id, exc_info=True)
+        return "unknown"
+    return "alive" if result.exit_code == 0 else "dead"
+
+
+async def remaining_sandboxes(infra: AzureInfra, *, turn_id: uuid.UUID) -> list[str]:
+    """Start deleting a turn's sandboxes, and list the ones that still exist.
+
+    Doesn't wait for the deletes: call it again later, and only an empty list
+    confirms that every sandbox is gone. A delete already in progress is left to
+    finish.
+
+    Args:
+        infra: Azure clients.
+        turn_id: Id of the turn.
+
+    Returns:
+        Ids of the turn's sandboxes that still exist, in any state.
+    """
+    refs = await infra.sandboxes.list_sandboxes(labels={TURN_LABEL: turn_id.hex})
+    for ref in refs:
+        if ref.state.lower() != "deleting":
+            logger.info("Deleting sandbox %s of turn %s", ref.id, turn_id)
+            await infra.sandboxes.begin_delete_sandbox(ref.id)
+    return [ref.id for ref in refs]
+
+
+async def check_turn(
+    db: DatabaseSessionManager,
+    infra: AzureInfra,
+    redis: Redis,
+    due: DueTurn,
+    *,
+    in_grace: bool = False,
+) -> None:
+    """Move a claimed turn on, from its status when claimed.
+
+    - ``completed``/``failed``: announce the end (again, harmlessly), delete the
+      sandbox, and once it is gone take the turn off the queue.
+    - ``stopping``: shut the runner out (again), delete the sandbox, and once it
+      is gone make the turn ``failed``.
+    - ``starting`` past its deadline: stop it (``error``).
+    - ``running`` past its deadline: stop it (``timeout``). With a fresh
+      heartbeat: look again when it would go stale. Otherwise probe the runner:
+      stop the turn (``lost``) if it is dead, or alive but silent for
+      ``SILENT_ALIVE_MAX_S`` (not during the startup grace); else look again.
+
+    A stopped turn is due again at once, so the next claim handles its stopping.
+    Every step is safe to repeat and to run twice at once.
+
+    Args:
+        db: Database to open sessions on.
+        infra: Azure clients.
+        redis: Redis client.
+        due: The claimed turn.
+        in_grace: The loop has only just started (see ``STARTUP_GRACE_S``).
+
+    Raises:
+        TurnNotFoundError: If the turn was deleted meanwhile.
+    """
+    match due.status:
+        case TurnStatus.COMPLETED | TurnStatus.FAILED:
+            await announce_turn_end(redis, due.id, due.status)
+            if await remaining_sandboxes(infra, turn_id=due.id):
+                await _reschedule(db, due, DELETE_RECHECK_S)
+                return
+            async with db.session() as session:
+                await clear_turn_check(session, turn_id=due.id)
+        case TurnStatus.STOPPING:
+            await _forget_auth(redis, due.id)
+            if await remaining_sandboxes(infra, turn_id=due.id):
+                await _reschedule(db, due, DELETE_RECHECK_S)
+                return
+            async with db.session() as session:
+                failed = await finish_stopped_turn(session, turn_id=due.id)
+            if failed is not None:
+                await announce_turn_end(redis, due.id, TurnStatus.FAILED)
+        case TurnStatus.STARTING:
+            if due.past_deadline:
+                await _stop(db, redis, due, TurnStopReason.ERROR)
+            else:
+                await _reschedule(db, due, due.deadline_in_s)
+        case TurnStatus.RUNNING:
+            await _check_running(db, infra, redis, due, in_grace=in_grace)
+
+
+async def run_recovery(
+    db: DatabaseSessionManager,
+    infra: AzureInfra,
+    redis: Redis,
+    *,
+    concurrency: int = 20,
+) -> None:
+    """Claim due turns and handle them, until cancelled.
+
+    Every ``POLL_S`` it claims up to as many turns as it has free slots and runs
+    ``check_turn`` on each in the background, each limited to ``ITEM_TIMEOUT_S``.
+    A turn whose handling fails is looked at again ``RECHECK_S`` later; a failed
+    claim is logged and retried. Safe to run in several processes at once.
+    Cancelling it cancels the turns in hand; their claims expire after
+    ``CLAIM_S`` and another process picks them up.
+
+    Example::
+
+        recovery = asyncio.create_task(run_recovery(db, azure, redis))
+        ...
+        recovery.cancel()  # at shutdown
+        with suppress(asyncio.CancelledError):
+            await recovery
+
+    Args:
+        db: Database to open sessions on.
+        infra: Azure clients.
+        redis: Redis client.
+        concurrency: Most turns handled at once.
+    """
+    loop = asyncio.get_running_loop()
+    grace_until = loop.time() + STARTUP_GRACE_S
+    tasks: set[asyncio.Task[None]] = set()
+    try:
+        await _schedule_unscheduled(db)
+        while True:
+            free = min(concurrency - len(tasks), CLAIM_LIMIT)
+            if free > 0:
+                in_grace = loop.time() < grace_until
+                for due in await _claim(db, free):
+                    task = asyncio.create_task(
+                        _handle(db, infra, redis, due, in_grace=in_grace),
+                        name=f"recover-{due.id}",
+                    )
+                    tasks.add(task)
+                    task.add_done_callback(tasks.discard)
+            await asyncio.sleep(POLL_S)
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+
+async def _check_running(
+    db: DatabaseSessionManager,
+    infra: AzureInfra,
+    redis: Redis,
+    due: DueTurn,
+    *,
+    in_grace: bool,
+) -> None:
+    if due.past_deadline:
+        await _stop(db, redis, due, TurnStopReason.TIMEOUT)
+        return
+    try:
+        age = await heartbeat_age(redis, due.id)
+    except Exception:
+        logger.warning("Couldn't read the heartbeat of turn %s", due.id, exc_info=True)
+        age = None
+    if age is not None and age < LEASE_S:
+        await _reschedule(db, due, LEASE_S - age)
+        return
+    probe = await probe_runner(infra, turn_id=due.id)
+    if probe == "dead":
+        logger.warning("The runner of turn %s is gone", due.id)
+        await _stop(db, redis, due, TurnStopReason.LOST)
+    elif (
+        probe == "alive"
+        and age is not None
+        and age >= SILENT_ALIVE_MAX_S
+        and not in_grace
+    ):
+        logger.warning("The runner of turn %s is silent for %.0f s", due.id, age)
+        await _stop(db, redis, due, TurnStopReason.LOST)
+    else:
+        # No heartbeat at all is never a verdict: Redis may have lost it.
+        await _reschedule(db, due, RECHECK_S)
+
+
+async def _stop(
+    db: DatabaseSessionManager, redis: Redis, due: DueTurn, reason: TurnStopReason
+) -> None:
+    async with db.session() as session:
+        stopped = await stop_turn(session, turn_id=due.id, stop_reason=reason)
+    if stopped is not None:
+        await announce_turn_stopping(redis, due.id)
+
+
+async def _reschedule(db: DatabaseSessionManager, due: DueTurn, delay_s: float) -> None:
+    # An active turn is looked at again by its deadline at the latest; and never
+    # so soon that the loop spins on a turn.
+    if due.status in (TurnStatus.STARTING, TurnStatus.RUNNING):
+        delay_s = min(delay_s, due.deadline_in_s)
+    async with db.session() as session:
+        await reschedule_turn(
+            session,
+            turn_id=due.id,
+            seen_status=due.status,
+            delay_s=max(delay_s, MIN_RECHECK_S),
+        )
+
+
+async def _forget_auth(redis: Redis, turn_id: uuid.UUID) -> None:
+    # Best-effort: deleting the sandbox is what fences the runner for certain.
+    try:
+        await forget_turn_auth(redis, turn_id)
+    except Exception:
+        logger.warning("Couldn't drop the token of turn %s", turn_id, exc_info=True)
+
+
+async def _handle(
+    db: DatabaseSessionManager,
+    infra: AzureInfra,
+    redis: Redis,
+    due: DueTurn,
+    *,
+    in_grace: bool,
+) -> None:
+    try:
+        async with asyncio.timeout(ITEM_TIMEOUT_S):
+            await check_turn(db, infra, redis, due, in_grace=in_grace)
+    except Exception:
+        logger.exception("Couldn't check turn %s (%s)", due.id, due.status)
+        try:
+            await _reschedule(db, due, RECHECK_S)
+        except Exception:
+            # The claim expires anyway, after CLAIM_S.
+            logger.exception("Couldn't reschedule turn %s", due.id)
+
+
+async def _claim(db: DatabaseSessionManager, limit: int) -> list[DueTurn]:
+    try:
+        async with db.session() as session:
+            return await claim_due_turns(session, limit=limit, claim_s=CLAIM_S)
+    except Exception:
+        logger.exception("Couldn't claim due turns")
+        return []
+
+
+async def _schedule_unscheduled(db: DatabaseSessionManager) -> None:
+    try:
+        async with db.session() as session:
+            queued = await schedule_unscheduled_turns(session)
+    except Exception:
+        logger.exception("Couldn't queue unscheduled turns")
+        return
+    if queued:
+        logger.warning("Queued %d active turns that had no check scheduled", queued)

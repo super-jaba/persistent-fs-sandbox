@@ -9,9 +9,24 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 from redis.asyncio import Redis
 
-from core.conversations import TurnNotFoundError, get_turn
-from core.infra.database.tables import FINISHED_TURN_STATUSES, TurnStatus
-from core.streams import read_events, status_batch_json, stream_exists
+from core.conversations import (
+    TurnNotFoundError,
+    announce_turn_stopping,
+    get_turn,
+    runner_responsive,
+    stop_turn,
+)
+from core.infra.database.tables import (
+    FINISHED_TURN_STATUSES,
+    TurnStatus,
+    TurnStopReason,
+)
+from core.streams import (
+    liveness_batch_json,
+    read_events,
+    status_batch_json,
+    stream_exists,
+)
 
 from api.auth.dependencies import CurrentUser, StreamingUser
 from api.dependencies import RedisDep, SessionDep, ShortSessionDep
@@ -57,10 +72,11 @@ class TurnResponse(BaseModel):
         description="Conversation the turn belongs to.",
         examples=["0196f7a1-0b2c-7d4e-8f6a-1b3c5d7e9f02"],
     )
-    status: Literal["starting", "running", "completed", "failed"] = Field(
+    status: Literal["starting", "running", "stopping", "completed", "failed"] = Field(
         description="`starting` until the agent has been set up, `running` while "
-        "it works, then `completed` or `failed`. A conversation has at most one "
-        "`starting` or `running` turn.",
+        "it works, then `completed`. A turn that fails or is stopped is "
+        "`stopping` until the agent's work has fully stopped, then `failed`. A "
+        "conversation has at most one `starting`, `running` or `stopping` turn.",
         examples=["running"],
     )
     prompt: str = Field(
@@ -68,11 +84,12 @@ class TurnResponse(BaseModel):
         examples=["Add a 'Total' column to report.xlsx."],
     )
     stop_reason: str | None = Field(
-        description="Why a failed turn stopped; null otherwise. `timeout`: it ran "
-        "past the time limit. `lost`: the agent stopped responding. "
-        "`log_unavailable`: its progress couldn't be saved, so it was stopped. "
-        "`history_unavailable`: the earlier conversation couldn't be loaded, so it "
-        "never started. `error`: anything else.",
+        description="Why a stopping or failed turn stopped; null otherwise. "
+        "`timeout`: it ran past the time limit. `lost`: the agent stopped "
+        "responding. `log_unavailable`: its progress couldn't be saved, so it was "
+        "stopped. `history_unavailable`: the earlier conversation couldn't be "
+        "loaded, so it never started. `cancelled`: it was stopped on request. "
+        "`error`: anything else.",
         examples=[None],
     )
     result_subtype: str | None = Field(
@@ -92,7 +109,7 @@ class TurnResponse(BaseModel):
     )
     finished_at: datetime | None = Field(
         description="When the turn completed or failed, as an ISO 8601 timestamp "
-        "with a UTC offset; null while it is in progress.",
+        "with a UTC offset; null while it is in progress or stopping.",
         examples=["2026-11-10T17:09:12Z"],
     )
 
@@ -123,6 +140,43 @@ async def get_turn_route(
         turn = await get_turn(session, turn_id=turn_id, user_id=user.id)
     except TurnNotFoundError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+    return TurnResponse.model_validate(turn)
+
+
+@router.post(
+    "/{turn_id}/stop",
+    summary="Stop a turn",
+    response_description="The turn, now `stopping`; or as it was, if it had "
+    "already stopped or finished.",
+    responses={
+        status.HTTP_401_UNAUTHORIZED: UNAUTHORIZED_RESPONSE,
+        status.HTTP_404_NOT_FOUND: _NOT_FOUND,
+        status.HTTP_422_UNPROCESSABLE_CONTENT: _MALFORMED_ID,
+    },
+)
+async def stop_turn_route(
+    turn_id: uuid.UUID, user: CurrentUser, session: SessionDep, redis: RedisDep
+) -> TurnResponse:
+    """Stop a turn of one of the current user's conversations that is in progress.
+
+    The turn becomes `stopping` at once, with `stop_reason` `cancelled`, and the
+    agent stops working. It becomes `failed` once everything it started has
+    stopped, usually within a minute; only then can the conversation take a new
+    message. Stopping a turn that is already stopping or has finished changes
+    nothing.
+
+    Requires an access token, sent as `Authorization: Bearer <access_token>`.
+    """
+    try:
+        turn = await get_turn(session, turn_id=turn_id, user_id=user.id)
+        stopped = await stop_turn(
+            session, turn_id=turn.id, stop_reason=TurnStopReason.CANCELLED
+        )
+    except TurnNotFoundError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+    if stopped is not None:
+        await announce_turn_stopping(redis, turn.id)
+    # stop_turn refreshed the same object whether or not it changed it.
     return TurnResponse.model_validate(turn)
 
 
@@ -177,15 +231,19 @@ async def stream_turn_events_route(
     stream. Each message has `event: events`, an `id:`, and `data:` holding
     `{"events": [...]}`: the turn's live events in order, each with a `type`:
 
-    - `turn_status`: `running` when the agent starts; `completed` or `failed`
-      when the turn ends, after which the stream closes;
+    - `turn_status`: `running` when the agent starts; `stopping` when the turn
+      failed or was stopped and the agent's work is being stopped; `completed` or
+      `failed` when the turn ends, after which the stream closes;
     - `text_delta` (`text`): a piece of the agent's reply as it is written;
     - `tool_start` (`tool_use_id`, `name`): the agent started a tool call;
     - `tool_input_delta` (`tool_use_id`, `partial_json`): the next piece of the
       tool call's input; joined in order, the pieces form its JSON input;
     - `tool_result` (`tool_use_id`, `content`, `is_error`, `truncated`): the tool's
       result, shortened when long;
-    - `gap` (`dropped`): some events were skipped; rely on the saved messages.
+    - `gap` (`dropped`): some events were skipped; rely on the saved messages;
+    - `liveness` (`responsive`): `false` when the agent has been silent for a
+      while, so it may be taking longer than usual; `true` when it is heard from
+      again. These messages have no `id:`.
 
     Live events are a preview: once the turn has ended, list the conversation's
     messages for the full, saved history. A stream connection lasts a few
@@ -221,6 +279,8 @@ async def _sse(
     loop = asyncio.get_running_loop()
     deadline = loop.time() + _STREAM_SECONDS
     seen = after is not None
+    # What the client was last told; it assumes responsive until told otherwise.
+    responsive = True
     async for batch in read_events(redis, turn_id, after=after, block_ms=_KEEPALIVE_MS):
         if batch is None:
             # A stream that existed and is gone has expired (the client
@@ -228,12 +288,18 @@ async def _sse(
             # running there is none yet, so keep waiting.
             if seen and not await stream_exists(redis, turn_id):
                 return
+            if await runner_responsive(redis, turn_id) != responsive:
+                responsive = not responsive
+                yield _message(None, liveness_batch_json(responsive=responsive))
             yield ": keep-alive\n\n"
         else:
             seen = True
             yield _message(batch.id, batch.events_json)
             if batch.final:
                 return
+            if not responsive and await runner_responsive(redis, turn_id):
+                responsive = True
+                yield _message(None, liveness_batch_json(responsive=True))
         if loop.time() >= deadline:
             return
 

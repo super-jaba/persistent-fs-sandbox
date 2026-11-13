@@ -24,27 +24,32 @@ class TurnStatus(StrEnum):
     """Lifecycle of a turn.
 
     ``starting`` while its sandbox is acquired, ``running`` once the runner is
-    being started, then ``completed`` or ``failed``. A conversation has at most one
-    turn in ``ACTIVE_TURN_STATUSES``.
+    being started, then ``completed``. A turn that fails or is cancelled goes
+    ``stopping`` first: its runner is shut out at once, and only once its sandbox
+    is confirmed gone does the recovery loop make it ``failed``, so nothing can
+    still be changing the workspace. A conversation has at most one turn in
+    ``ACTIVE_TURN_STATUSES``, ``stopping`` included.
     """
 
     STARTING = "starting"
     RUNNING = "running"
+    STOPPING = "stopping"
     COMPLETED = "completed"
     FAILED = "failed"
 
 
 class TurnStopReason(StrEnum):
-    """Why a turn ended as ``failed``, stored in ``Turn.stop_reason``."""
+    """Why a turn is stopping or ended as ``failed``, stored in ``Turn.stop_reason``."""
 
     TIMEOUT = "timeout"
     LOST = "lost"
     LOG_UNAVAILABLE = "log_unavailable"
     HISTORY_UNAVAILABLE = "history_unavailable"
+    CANCELLED = "cancelled"
     ERROR = "error"
 
 
-ACTIVE_TURN_STATUSES = (TurnStatus.STARTING, TurnStatus.RUNNING)
+ACTIVE_TURN_STATUSES = (TurnStatus.STARTING, TurnStatus.RUNNING, TurnStatus.STOPPING)
 FINISHED_TURN_STATUSES = (TurnStatus.COMPLETED, TurnStatus.FAILED)
 
 
@@ -60,19 +65,29 @@ class Turn(IdMixin, TimestampedMixin, Base):
             act for a ``starting`` turn; replaced on every launch.
         sandbox_id: Id of the sandbox running the turn, once it has one.
         started_at: When the turn was created.
-        finished_at: When it ended as ``completed`` or ``failed``.
+        finished_at: When it ended as ``completed`` or ``failed``; None while it
+            is ``stopping``.
         last_seen_at: When the runner last saved transcript entries; set when the
             turn starts running, so it is never None for a running turn.
-        stop_reason: Why a failed turn stopped (a ``TurnStopReason`` value).
+        check_at: When the recovery loop next looks at the turn; None once nothing
+            is pending (the turn has finished and its sandbox is gone). Every
+            status change sets it in the same transaction.
+        deadline_at: When an active turn is stopped whatever else happens: the
+            launch budget while ``starting``, then the turn's time limit plus a
+            grace. None for turns created before it existed.
+        stop_reason: Why a stopping or failed turn stopped (a ``TurnStopReason``
+            value).
         result_subtype: Subtype of the SDK's result message, e.g. ``"success"``.
         usage: Token usage reported by the SDK.
     """
 
     __tablename__ = "turns"
-    # The turn lock: at most one starting or running turn per conversation.
     __table_args__ = (
+        # The turn lock: at most one active turn per conversation. Renamed when
+        # stopping joined the active statuses: autogenerate doesn't compare an
+        # index's predicate, so a new name is what makes it recreate the index.
         Index(
-            "uq_turns_active_conversation",
+            "uq_turns_one_active_per_conversation",
             "conversation_id",
             unique=True,
             postgresql_where=text(
@@ -80,6 +95,12 @@ class Turn(IdMixin, TimestampedMixin, Base):
                 + ", ".join(f"'{status.value}'" for status in ACTIVE_TURN_STATUSES)
                 + ")"
             ),
+        ),
+        # The recovery loop's queue: only turns with work pending are in it.
+        Index(
+            "ix_turns_check_at",
+            "check_at",
+            postgresql_where=text("check_at IS NOT NULL"),
         ),
     )
 
@@ -104,6 +125,8 @@ class Turn(IdMixin, TimestampedMixin, Base):
     )
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    check_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    deadline_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     stop_reason: Mapped[str | None] = mapped_column(Text)
     result_subtype: Mapped[str | None] = mapped_column(Text)
     usage: Mapped[dict[str, Any] | None] = mapped_column(JSONB)

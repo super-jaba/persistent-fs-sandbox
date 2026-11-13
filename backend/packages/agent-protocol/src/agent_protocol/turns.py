@@ -75,7 +75,8 @@ class StopReason(StrEnum):
     """Why the runner ended a turn as ``failed``.
 
     The values are core's ``TurnStopReason`` values the runner can report; ``lost``
-    is left out, since only the API decides a runner is lost.
+    and ``cancelled`` are left out, since only the API decides a runner is lost or
+    a turn is cancelled.
 
     ``history_unavailable``: ``load()`` failed, so the agent never started.
     ``log_unavailable``: a save point couldn't be saved, so the agent was stopped.

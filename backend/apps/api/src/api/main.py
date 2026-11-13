@@ -1,11 +1,12 @@
+import asyncio
 from collections.abc import AsyncGenerator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 
 import uvicorn
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from core.conversations import TurnLaunchConfig
+from core.conversations import TurnLaunchConfig, run_recovery
 from core.infra.azure import open_azure_infra
 from core.infra.database import DatabaseSessionManager
 from core.infra.redis import open_redis
@@ -28,7 +29,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         session manager for ``settings.DATABASE_URL`` lives on ``app.state.db``, and
         the Azure clients for ``settings.AZURE`` on ``app.state.azure``, the Redis
         client on ``app.state.redis`` and the turn launcher on
-        ``app.state.launcher``, while the app runs. Logging is
+        ``app.state.launcher``, while the app runs; the turn recovery loop runs
+        meanwhile when ``settings.TURN_RECOVERY`` is on. Logging is
         configured from ``settings.LOG_LEVEL``. The OpenAPI schema and docs are
         served only when ``settings.DEBUG`` is true.
     """
@@ -61,9 +63,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 _launch_config(settings),
                 concurrency=settings.LAUNCH_CONCURRENCY,
             )
+            recovery = (
+                asyncio.create_task(
+                    run_recovery(db, azure, redis), name="turn-recovery"
+                )
+                if settings.TURN_RECOVERY
+                else None
+            )
             try:
                 yield
             finally:
+                if recovery is not None:
+                    recovery.cancel()
+                    with suppress(asyncio.CancelledError):
+                        await recovery
                 await app.state.launcher.aclose()
 
     app = FastAPI(

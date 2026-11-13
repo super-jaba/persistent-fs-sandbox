@@ -7,8 +7,8 @@ egress proxy adds ``X-Sandbox-Auth``.
 How the runner treats responses:
 
 - 2xx: saved; carry on.
-- 409: the turn is no longer running, so this sandbox is a leftover. Stop at once,
-  no retry.
+- 409: the turn is no longer running (it is being stopped, or has finished), so
+  this sandbox is a leftover. Stop at once, no retry.
 - 401/403: a bug (token or proxy secret). Stop and report.
 - Any other 4xx (e.g. 422, also sent when the entries' session isn't the
   conversation's): also a bug. Stop and report, no retry.
@@ -26,5 +26,8 @@ TURN_ENTRIES = "/internal/turns/{turn_id}/entries"
 TURN_COMPLETE = "/internal/turns/{turn_id}/complete"
 # POST EventBatch; never touches Postgres.
 TURN_EVENTS = "/internal/turns/{turn_id}/events"
+# POST, no body → 204: the runner is alive. Sent every few seconds for the whole
+# turn; never touches Postgres.
+TURN_HEARTBEAT = "/internal/turns/{turn_id}/heartbeat"
 
 NDJSON_MEDIA_TYPE = "application/x-ndjson"

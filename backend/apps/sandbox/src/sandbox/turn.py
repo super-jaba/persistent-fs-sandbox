@@ -70,7 +70,8 @@ async def run_turn(spec: TurnSpec, settings: Settings) -> ExitCode:
     turn), runs the agent on the prompt under ``spec.timeout_s``, saves the
     transcript at every save point and streams live events meanwhile, then reports
     the result to the API before closing the SDK client (closing deletes the
-    resumed transcript).
+    resumed transcript). Sends a heartbeat every ``HEARTBEAT_INTERVAL_S``
+    throughout; a 409 on one stops the turn like a 409 on a save.
 
     Args:
         spec: The turn, as read from ``turn.json``.
@@ -101,48 +102,102 @@ async def run_turn(spec: TurnSpec, settings: Settings) -> ExitCode:
         store = LoadOnlyStore(api) if spec.session_id is not None else None
         hooks = build_hooks(shipper, state, timeout_s=settings.HOOK_TIMEOUT_S)
         sdk = ClaudeSDKClient(_options(spec, settings, store, hooks))
-
+        # From before the agent starts (loading the history can take a while)
+        # until the result is reported.
+        heartbeats = asyncio.create_task(
+            _heartbeat_loop(api, state, settings.HEARTBEAT_INTERVAL_S),
+            name="heartbeat",
+        )
         try:
-            async with asyncio.timeout_at(deadline):
-                await sdk.connect()
-        except Exception as exc:
-            logger.exception("The agent failed to start")
-            if _caused_by(exc, Superseded):
-                return ExitCode.SUPERSEDED
-            if isinstance(exc, TimeoutError):
-                reason = StopReason.TIMEOUT
-            elif store is not None:
-                reason = StopReason.HISTORY_UNAVAILABLE
-            else:
-                reason = StopReason.ERROR
-            return await _report(
-                api,
-                TurnResult(
-                    status=TurnOutcome.FAILED,
-                    session_id=spec.session_id,
-                    stop_reason=reason,
-                ),
+            return await _run(
+                spec, deadline, api, state, shipper, store, sdk, heartbeats
             )
-
-        events = LiveEvents(api)
-        events.start()
-        try:
-            if store is not None:
-                shipper.skip_lines = store.loaded
-            result = await _run_agent(sdk, spec, state, deadline, events)
-            if shipper.last_path is not None and _should_final_flush(state):
-                # Anything written after the last save point: after Stop, or up
-                # to where a timed-out turn was interrupted.
-                await _final_flush(shipper, state)
-            # The last deltas reach the UI before the API ends the stream.
-            await events.aclose()
-            if state.superseded:
-                logger.warning("Turn %s is no longer running; stopping", spec.turn_id)
-                return ExitCode.SUPERSEDED
-            return await _report(api, _result(spec, state, shipper, result))
         finally:
-            await events.aclose()
-            await sdk.disconnect()
+            heartbeats.cancel()
+            with suppress(asyncio.CancelledError):
+                await heartbeats
+
+
+async def _run(
+    spec: TurnSpec,
+    deadline: float,
+    api: ApiClient,
+    state: TurnState,
+    shipper: TranscriptShipper,
+    store: LoadOnlyStore | None,
+    sdk: ClaudeSDKClient,
+    heartbeats: asyncio.Task[None],
+) -> ExitCode:
+    """Connect the agent, run it, save what is left and report the result.
+
+    The heartbeats stop just before the report: once the turn has ended, the API
+    answers them with 409.
+    """
+    try:
+        async with asyncio.timeout_at(deadline):
+            await sdk.connect()
+    except Exception as exc:
+        logger.exception("The agent failed to start")
+        if _caused_by(exc, Superseded):
+            return ExitCode.SUPERSEDED
+        if isinstance(exc, TimeoutError):
+            reason = StopReason.TIMEOUT
+        elif store is not None:
+            reason = StopReason.HISTORY_UNAVAILABLE
+        else:
+            reason = StopReason.ERROR
+        heartbeats.cancel()
+        return await _report(
+            api,
+            TurnResult(
+                status=TurnOutcome.FAILED,
+                session_id=spec.session_id,
+                stop_reason=reason,
+            ),
+        )
+
+    if state.superseded:
+        # A heartbeat got 409 while the history loaded: don't start the agent.
+        logger.warning("Turn %s is no longer running; stopping", spec.turn_id)
+        await sdk.disconnect()
+        return ExitCode.SUPERSEDED
+
+    events = LiveEvents(api)
+    events.start()
+    try:
+        if store is not None:
+            shipper.skip_lines = store.loaded
+        result = await _run_agent(sdk, spec, state, deadline, events)
+        if shipper.last_path is not None and _should_final_flush(state):
+            # Anything written after the last save point: after Stop, or up
+            # to where a timed-out turn was interrupted.
+            await _final_flush(shipper, state)
+        # The last deltas reach the UI before the API ends the stream.
+        await events.aclose()
+        if state.superseded:
+            logger.warning("Turn %s is no longer running; stopping", spec.turn_id)
+            return ExitCode.SUPERSEDED
+        heartbeats.cancel()
+        return await _report(api, _result(spec, state, shipper, result))
+    finally:
+        await events.aclose()
+        await sdk.disconnect()
+
+
+async def _heartbeat_loop(api: ApiClient, state: TurnState, interval_s: float) -> None:
+    """Send a heartbeat every ``interval_s`` until cancelled or superseded.
+
+    A 409 means the turn is being stopped: it is recorded, so the main loop
+    interrupts the agent, and the heartbeats stop.
+    """
+    while True:
+        try:
+            await api.heartbeat()
+        except Superseded as exc:
+            logger.warning("The API is stopping the turn")
+            state.record(exc)
+            return
+        await asyncio.sleep(interval_s)
 
 
 def _options(

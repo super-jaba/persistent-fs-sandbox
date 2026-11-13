@@ -15,9 +15,9 @@ It never imports `core` and holds no secrets. The egress proxy adds the Anthropi
 | --- | --- |
 | `main.py` | Entry point (`runner`): reads settings and spec, runs the turn, sets the exit code |
 | `settings.py` | `Settings`: `RUNNER_`-prefixed env vars (pydantic-settings) |
-| `turn.py` | Orchestration: SDK options, message loop, timeout, final flush, result |
+| `turn.py` | Orchestration: SDK options, heartbeats, message loop, timeout, final flush, result |
 | `events.py` | `LiveEvents`: stream events mapped to live events, sent in the background |
-| `client.py` | `ApiClient`, the httpx client for the API's `/internal` routes: response policy and retries |
+| `client.py` | `ApiClient`, the httpx client for the API's `/internal` routes: response policy, retries, heartbeat |
 | `store.py` | `LoadOnlyStore`: SDK `SessionStore` that only loads (resume); `append()` is a no-op |
 | `shipper.py` | `TranscriptShipper`: sends unacknowledged transcript lines, in batches of up to 8 MiB |
 | `hooks.py` | Save-point hooks and the background-Bash guard |
@@ -47,6 +47,18 @@ the end the runner sends what is left (up to 3 s) before reporting the result, s
 the UI gets the last deltas before the API ends the stream. The runner never
 sends `turn_status`; the API does.
 
+## Heartbeats
+
+From before the agent starts (loading the history can take up to a minute) until
+the result is reported, a task sends `POST /internal/turns/{turn_id}/heartbeat`
+every `RUNNER_HEARTBEAT_INTERVAL_S` (15 s): one attempt each, a failure is only
+logged. The API's recovery loop probes a runner it hasn't heard from in 60 s, and
+fails the turn as `lost` if the runner is gone, or alive but silent for 5 min
+(e.g. a blocked event loop). A 409 means the turn is being stopped: it is handled
+like a 409 on a save, so the agent is interrupted and nothing is reported. The
+heartbeat says the runner is alive, not that the agent makes progress; a stalled
+CLI still runs until the turn's timeout.
+
 ## Exit codes
 
 | Code | Meaning |
@@ -65,6 +77,7 @@ sends `turn_status`; the API does.
 | `RUNNER_WORKSPACE_DIR` | `/workspace` | The agent's working directory. Must be the same for every turn of a conversation (the transcript's project key comes from it) |
 | `RUNNER_SAVE_RETRY_S` | `30` | How long a failing API call is retried (5xx, 429, timeouts, network) |
 | `RUNNER_REQUEST_TIMEOUT_S` | `30` | Timeout of each HTTP request |
+| `RUNNER_HEARTBEAT_INTERVAL_S` | `15` | How often the runner tells the API it is alive |
 | `RUNNER_HOOK_TIMEOUT_S` | `90` | The CLI's timeout per hook. Must exceed the two above combined: a hook that times out is skipped, and the save point with it |
 | `RUNNER_LOG_LEVEL` | `INFO` | Log level (logs go to stderr) |
 | `RUNNER_SANDBOX_AUTH` | unset | `X-Sandbox-Auth` to send yourself, only outside a sandbox (against the real API, set it to `API_SANDBOX_AUTH_SECRET`). In a sandbox the egress proxy adds the header |

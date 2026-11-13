@@ -338,6 +338,34 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/turns/{turn_id}/stop": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Stop a turn
+         * @description Stop a turn of one of the current user's conversations that is in progress.
+         *
+         *     The turn becomes `stopping` at once, with `stop_reason` `cancelled`, and the
+         *     agent stops working. It becomes `failed` once everything it started has
+         *     stopped, usually within a minute; only then can the conversation take a new
+         *     message. Stopping a turn that is already stopping or has finished changes
+         *     nothing.
+         *
+         *     Requires an access token, sent as `Authorization: Bearer <access_token>`.
+         */
+        post: operations["stop_turn_route_turns__turn_id__stop_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/turns/{turn_id}/events": {
         parameters: {
             query?: never;
@@ -353,15 +381,19 @@ export interface paths {
          *     stream. Each message has `event: events`, an `id:`, and `data:` holding
          *     `{"events": [...]}`: the turn's live events in order, each with a `type`:
          *
-         *     - `turn_status`: `running` when the agent starts; `completed` or `failed`
-         *       when the turn ends, after which the stream closes;
+         *     - `turn_status`: `running` when the agent starts; `stopping` when the turn
+         *       failed or was stopped and the agent's work is being stopped; `completed` or
+         *       `failed` when the turn ends, after which the stream closes;
          *     - `text_delta` (`text`): a piece of the agent's reply as it is written;
          *     - `tool_start` (`tool_use_id`, `name`): the agent started a tool call;
          *     - `tool_input_delta` (`tool_use_id`, `partial_json`): the next piece of the
          *       tool call's input; joined in order, the pieces form its JSON input;
          *     - `tool_result` (`tool_use_id`, `content`, `is_error`, `truncated`): the tool's
          *       result, shortened when long;
-         *     - `gap` (`dropped`): some events were skipped; rely on the saved messages.
+         *     - `gap` (`dropped`): some events were skipped; rely on the saved messages;
+         *     - `liveness` (`responsive`): `false` when the agent has been silent for a
+         *       while, so it may be taking longer than usual; `true` when it is heard from
+         *       again. These messages have no `id:`.
          *
          *     Live events are a preview: once the turn has ended, list the conversation's
          *     messages for the full, saved history. A stream connection lasts a few
@@ -460,7 +492,7 @@ export interface components {
              * @example 2026-11-10T17:08:00Z
              */
             created_at: string;
-            /** @description The turn in progress (`starting` or `running`); null when the conversation is ready for a new message. */
+            /** @description The turn in progress (`starting`, `running` or `stopping`); null when the conversation is ready for a new message. */
             active_turn: components["schemas"]["TurnResponse"] | null;
         };
         /**
@@ -556,6 +588,13 @@ export interface components {
              * @example 0196f7a2-5c1e-7b3a-9d4f-2a6b8c0e1f35
              */
             turn_id: string;
+            /**
+             * Turn Status
+             * @description Current status of that turn, as in **Get a turn**. A tool call with no result in a `failed` turn was interrupted: it may not have run, may have partly run, or may have finished.
+             * @example completed
+             * @enum {string}
+             */
+            turn_status: "starting" | "running" | "stopping" | "completed" | "failed";
             /**
              * Created At
              * Format: date-time
@@ -683,11 +722,11 @@ export interface components {
             conversation_id: string;
             /**
              * Status
-             * @description `starting` until the agent has been set up, `running` while it works, then `completed` or `failed`. A conversation has at most one `starting` or `running` turn.
+             * @description `starting` until the agent has been set up, `running` while it works, then `completed`. A turn that fails or is stopped is `stopping` until the agent's work has fully stopped, then `failed`. A conversation has at most one `starting`, `running` or `stopping` turn.
              * @example running
              * @enum {string}
              */
-            status: "starting" | "running" | "completed" | "failed";
+            status: "starting" | "running" | "stopping" | "completed" | "failed";
             /**
              * Prompt
              * @description The message the user sent.
@@ -696,7 +735,7 @@ export interface components {
             prompt: string;
             /**
              * Stop Reason
-             * @description Why a failed turn stopped; null otherwise. `timeout`: it ran past the time limit. `lost`: the agent stopped responding. `log_unavailable`: its progress couldn't be saved, so it was stopped. `history_unavailable`: the earlier conversation couldn't be loaded, so it never started. `error`: anything else.
+             * @description Why a stopping or failed turn stopped; null otherwise. `timeout`: it ran past the time limit. `lost`: the agent stopped responding. `log_unavailable`: its progress couldn't be saved, so it was stopped. `history_unavailable`: the earlier conversation couldn't be loaded, so it never started. `cancelled`: it was stopped on request. `error`: anything else.
              * @example null
              */
             stop_reason: string | null;
@@ -726,7 +765,7 @@ export interface components {
             started_at: string;
             /**
              * Finished At
-             * @description When the turn completed or failed, as an ISO 8601 timestamp with a UTC offset; null while it is in progress.
+             * @description When the turn completed or failed, as an ISO 8601 timestamp with a UTC offset; null while it is in progress or stopping.
              * @example 2026-11-10T17:09:12Z
              */
             finished_at: string | null;
@@ -1386,6 +1425,57 @@ export interface operations {
         requestBody?: never;
         responses: {
             /** @description The turn's current status and, once it has finished, its result. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TurnResponse"];
+                };
+            };
+            /** @description The access token is missing, invalid or expired, or its account no longer exists. Sign in again to get a new token. */
+            401: {
+                headers: {
+                    /** @description Authentication scheme to retry the request with. */
+                    "WWW-Authenticate"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The turn doesn't exist or belongs to another user's conversation. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The turn id is malformed. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationErrorResponse"];
+                };
+            };
+        };
+    };
+    stop_turn_route_turns__turn_id__stop_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                turn_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The turn, now `stopping`; or as it was, if it had already stopped or finished. */
             200: {
                 headers: {
                     [name: string]: unknown;

@@ -110,6 +110,27 @@ describe('liveReducer', () => {
     ).toEqual([false, 'done'])
   })
 
+  it('keeps the turn active while it is stopping', () => {
+    const state = applyBatch(initialLive('running'), [
+      { seq: 0, type: 'tool_start', tool_use_id: 't1', name: 'Bash' },
+      { seq: 1, type: 'tool_input_delta', tool_use_id: 't1', partial_json: '{}' },
+      { seq: 0, type: 'turn_status', status: 'stopping' },
+    ])
+    expect(state.status).toBe('stopping')
+    expect(state.items[0]).toMatchObject({ id: 't1', status: 'input' })
+  })
+
+  it('follows liveness, which carries seq 0 like turn_status', () => {
+    const quiet = applyBatch(initialLive('running'), [
+      { seq: 5, type: 'text_delta', text: 'a' },
+      { seq: 0, type: 'liveness', responsive: false },
+    ])
+    const back = applyBatch(quiet, [{ seq: 0, type: 'liveness', responsive: true }])
+    expect(quiet.responsive).toBe(false)
+    expect(quiet.lastSeq).toBe(5)
+    expect(back.responsive).toBe(true)
+  })
+
   it('ignores input for an unknown tool call', () => {
     const before = initialLive('running')
     const after = applyBatch(before, [
