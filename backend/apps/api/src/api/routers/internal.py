@@ -47,7 +47,7 @@ from core.infra.database.tables import TurnStatus, TurnStopReason
 from core.streams import publish_events, record_heartbeat
 
 from api.auth.sandbox import TurnToken, require_sandbox_auth
-from api.dependencies import AzureDep, DbDep, LauncherDep, RedisDep, SessionDep
+from api.dependencies import AzureDep, DbDep, LaunchConfigDep, RedisDep, SessionDep
 
 router = APIRouter(
     tags=["internal"],
@@ -78,7 +78,7 @@ async def check_in_turn(
     token: TurnToken,
     session: SessionDep,
     redis: RedisDep,
-    launcher: LauncherDep,
+    config: LaunchConfigDep,
 ) -> None:
     """Let the runner start the agent; it checks in before the agent does anything.
 
@@ -86,7 +86,6 @@ async def check_in_turn(
     stopped first: the runner must exit without starting the agent. The turn's
     deadline comes from the API's own time limit, never from the runner.
     """
-    config = launcher.config
     if config is None:
         # Nothing launches turns without it; a runner calling here is a leftover.
         raise HTTPException(status.HTTP_409_CONFLICT, "Turns can't run here.")

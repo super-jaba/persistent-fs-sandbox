@@ -1,9 +1,16 @@
 import asyncio
+import inspect
 
 import pytest
 from sqlalchemy import text
 
-from core.conversations import check_turn, recovery, run_recovery
+from core.conversations import (
+    TurnLaunchConfig,
+    check_turn,
+    launch_due_turn,
+    recovery,
+    run_recovery,
+)
 from core.conversations.recovery import (
     DELETE_RECHECK_S,
     LEASE_S,
@@ -13,12 +20,68 @@ from core.conversations.recovery import (
 )
 from core.conversations.schedule import claim_due_turns
 from core.infra.database.tables import TurnStatus, TurnStopReason
+from core.streams import ring_launch
+
+CONFIG = TurnLaunchConfig(api_base_url="https://api.test", max_turns=1, timeout_s=60)
 
 
 async def _claim_one(world):
     async with world.db.session() as session:
         (due,) = await claim_due_turns(session, limit=10, claim_s=120)
     return due
+
+
+class FakeLaunches:
+    """Stands in for ``launch_turn``: records each launch, and can hang.
+
+    Attributes:
+        launched: Ids of the turns launched, in order.
+        hang: How many of the next launches never finish.
+    """
+
+    def __init__(self) -> None:
+        self.launched = []
+        self.hang = 0
+
+    async def __call__(self, db, infra, redis, *, turn_id, config):
+        self.launched.append(turn_id)
+        if self.hang > 0:
+            self.hang -= 1
+            await asyncio.Event().wait()
+
+
+@pytest.fixture
+def launches(monkeypatch):
+    fake = FakeLaunches()
+    monkeypatch.setattr(recovery, "launch_turn", fake)
+    return fake
+
+
+async def _until(condition, *, timeout_s=5.0):
+    """Wait until ``condition()`` (plain or async) is true."""
+    async with asyncio.timeout(timeout_s):
+        while True:
+            met = condition()
+            if inspect.isawaitable(met):
+                met = await met
+            if met:
+                return
+            await asyncio.sleep(0.05)
+
+
+async def _start_loop(world, **kwargs):
+    loop = asyncio.create_task(
+        run_recovery(world.db, world.infra, world.redis, launch=CONFIG, **kwargs)
+    )
+    # Let it reach its first wait.
+    await asyncio.sleep(0.3)
+    return loop
+
+
+async def _stop_loop(loop):
+    loop.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await loop
 
 
 async def _check(world, *, in_grace=False):
@@ -120,7 +183,9 @@ def test_a_turn_past_its_deadline_is_stopped(run):
     async def body(world):
         running = await world.make_turn(deadline_in_s=-1)
         await world.set_heartbeat(running.id, age_s=1)
-        starting = await world.make_turn(TurnStatus.STARTING, deadline_in_s=-1)
+        starting = await world.make_turn(
+            TurnStatus.STARTING, deadline_in_s=-1, sandbox_id="sbx-1"
+        )
 
         async with world.db.session() as session:
             claimed = await claim_due_turns(session, limit=10, claim_s=120)
@@ -144,7 +209,9 @@ def test_a_turn_past_its_deadline_is_stopped(run):
 
 def test_a_runner_that_never_checks_in_has_its_turn_failed_and_sandbox_deleted(run):
     async def body(world):
-        turn = await world.make_turn(TurnStatus.STARTING, deadline_in_s=-1)
+        turn = await world.make_turn(
+            TurnStatus.STARTING, deadline_in_s=-1, sandbox_id="sbx-1"
+        )
         sandbox_id = world.sandboxes.add(turn.id)
 
         await _check(world)
@@ -161,7 +228,9 @@ def test_a_runner_that_never_checks_in_has_its_turn_failed_and_sandbox_deleted(r
 
 def test_a_starting_turn_is_looked_at_again_by_its_deadline(run):
     async def body(world):
-        turn = await world.make_turn(TurnStatus.STARTING, deadline_in_s=300)
+        turn = await world.make_turn(
+            TurnStatus.STARTING, deadline_in_s=300, sandbox_id="sbx-1"
+        )
 
         await _check(world)
 
@@ -276,7 +345,9 @@ def test_the_loop_finishes_a_stopping_turn_and_its_cleanup(run, monkeypatch):
         legacy = await world.make_turn(check_in_s=None, deadline_in_s=None)
         await world.set_heartbeat(legacy.id, age_s=1)
 
-        loop = asyncio.create_task(run_recovery(world.db, world.infra, world.redis))
+        loop = asyncio.create_task(
+            run_recovery(world.db, world.infra, world.redis, launch=None)
+        )
         try:
             for _ in range(100):
                 world.sandboxes.finish_deletes()
@@ -297,5 +368,137 @@ def test_the_loop_finishes_a_stopping_turn_and_its_cleanup(run, monkeypatch):
         assert adopted.status == TurnStatus.RUNNING
         assert adopted.deadline_at is not None
         assert (await world.check_in_s(legacy.id) or 0) > 30
+
+    run(body)
+
+
+def test_a_ring_has_the_loop_launch_a_turn_at_once(run, launches, monkeypatch):
+    monkeypatch.setattr(recovery, "POLL_S", 30)
+
+    async def body(world):
+        loop = await _start_loop(world)
+        try:
+            turn = await world.make_turn(TurnStatus.STARTING)
+            await ring_launch(world.redis, turn.id)
+            await _until(lambda: launches.launched == [turn.id], timeout_s=1)
+        finally:
+            await _stop_loop(loop)
+
+        # Claimed for the launch, so not looked at again meanwhile.
+        assert await world.check_in_s(turn.id) > recovery.CLAIM_LAUNCH_S - 10
+
+    run(body)
+
+
+def test_the_poll_launches_a_turn_nobody_rang_for(run, launches, monkeypatch):
+    monkeypatch.setattr(recovery, "POLL_S", 0.1)
+
+    async def body(world):
+        loop = await _start_loop(world)
+        try:
+            turn = await world.make_turn(TurnStatus.STARTING)
+            await _until(lambda: launches.launched == [turn.id])
+        finally:
+            await _stop_loop(loop)
+
+    run(body)
+
+
+def test_a_turn_past_its_launch_budget_is_failed_not_launched(run, launches):
+    async def body(world):
+        turn = await world.make_turn(TurnStatus.STARTING, deadline_in_s=-1)
+
+        async with world.db.session() as session:
+            (due,) = await claim_due_turns(
+                session, limit=10, claim_s=300, launches=True
+            )
+        await launch_due_turn(world.db, world.infra, world.redis, due, launch=CONFIG)
+
+        failed = await world.get_turn(turn.id)
+        assert (failed.status, failed.stop_reason) == (
+            TurnStatus.FAILED,
+            TurnStopReason.ERROR,
+        )
+        assert launches.launched == []
+        assert await world.stream_statuses(turn.id) == ["failed"]
+
+    run(body)
+
+
+def test_without_a_launch_config_a_turn_is_failed(run, launches):
+    async def body(world):
+        turn = await world.make_turn(TurnStatus.STARTING)
+
+        async with world.db.session() as session:
+            (due,) = await claim_due_turns(
+                session, limit=10, claim_s=300, launches=True
+            )
+        await launch_due_turn(world.db, world.infra, world.redis, due, launch=None)
+
+        assert (await world.get_turn(turn.id)).status == TurnStatus.FAILED
+        assert launches.launched == []
+
+    run(body)
+
+
+def test_a_launch_that_hangs_is_cut_off_and_retried(run, launches, monkeypatch):
+    for name in ("POLL_S", "LAUNCH_TIMEOUT_S", "RECHECK_S", "MIN_RECHECK_S"):
+        monkeypatch.setattr(recovery, name, 0.1)
+    launches.hang = 1
+
+    async def body(world):
+        turn = await world.make_turn(TurnStatus.STARTING)
+        loop = await _start_loop(world)
+        try:
+            await _until(lambda: launches.launched == [turn.id, turn.id])
+        finally:
+            await _stop_loop(loop)
+
+    run(body)
+
+
+def test_full_launch_slots_never_hold_up_a_stopping_turn(run, launches, monkeypatch):
+    for name in ("POLL_S", "DELETE_RECHECK_S", "MIN_RECHECK_S"):
+        monkeypatch.setattr(recovery, name, 0.1)
+    monkeypatch.setattr(recovery, "SHUTDOWN_WAIT_S", 0.1)
+    launches.hang = 1
+
+    async def body(world):
+        await world.make_turn(TurnStatus.STARTING)
+        stopping = await world.make_turn(TurnStatus.STOPPING)
+        world.sandboxes.add(stopping.id)
+
+        async def failed():
+            world.sandboxes.finish_deletes()
+            turn = await world.get_turn(stopping.id)
+            return turn.status == TurnStatus.FAILED
+
+        loop = await _start_loop(world, launch_concurrency=1)
+        try:
+            await _until(failed)
+        finally:
+            await _stop_loop(loop)
+
+        assert len(launches.launched) == 1
+
+    run(body)
+
+
+def test_a_launch_cancelled_at_shutdown_is_due_again_at_once(
+    run, launches, monkeypatch
+):
+    monkeypatch.setattr(recovery, "POLL_S", 0.1)
+    monkeypatch.setattr(recovery, "SHUTDOWN_WAIT_S", 0.1)
+    launches.hang = 1
+
+    async def body(world):
+        turn = await world.make_turn(TurnStatus.STARTING)
+        loop = await _start_loop(world)
+        await _until(lambda: launches.launched == [turn.id])
+
+        await _stop_loop(loop)
+
+        assert (await world.check_in_s(turn.id) or 0) <= 0
+        assert (await world.get_turn(turn.id)).status == TurnStatus.STARTING
 
     run(body)

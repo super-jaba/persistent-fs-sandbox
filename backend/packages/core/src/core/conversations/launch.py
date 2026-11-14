@@ -79,8 +79,10 @@ async def launch_turn(
     the recovery loop then deletes its sandbox. The reason goes to the log only. If
     the turn was stopped meanwhile, the sandbox just created is deleted here, since
     the recovery loop may have finished the turn before it existed. Opens its own
-    sessions, since it commits between Azure calls; run it as a background task
-    after ``start_turn`` commits.
+    sessions, since it commits between Azure calls. The recovery loop runs it on
+    a turn it has claimed (``launch_due_turn``). Safe to repeat after a launch cut
+    off midway: step 2 removes that launch's sandbox, and ``set_turn_launched``
+    only takes a turn that is still ``starting``.
 
     Args:
         db: Database to open sessions on.

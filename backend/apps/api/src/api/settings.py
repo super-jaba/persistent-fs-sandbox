@@ -50,11 +50,13 @@ class Settings(BaseSettings):
         TURN_TIMEOUT_S: Wall-clock limit of a turn, in seconds. Keep it well below
             the sandbox group's ``defaultTimeoutSeconds`` (3600).
         TURN_MAX_TURNS: Most agent loop iterations in one turn.
-        LAUNCH_CONCURRENCY: Most turn launches one API process runs at once.
-        TURN_RECOVERY: Run the recovery loop in this process: it ends turns whose
-            runner can't (lost, past their deadline, stopped) and deletes every
-            finished turn's sandbox. Every replica runs it; turn it off only for an
-            extra local instance or tests.
+        LAUNCH_CONCURRENCY: Most turn launches one API process's recovery loop
+            runs at once.
+        TURN_RECOVERY: Run the recovery loop in this process: it launches turns,
+            ends those whose runner can't (lost, past their deadline, stopped) and
+            deletes every finished turn's sandbox. Every replica runs it; turn it
+            off only for an extra local instance or tests. A process without it
+            launches nothing.
         AZURE: Workspace storage and sandbox group, from ``API_AZURE__``-prefixed
             env vars (e.g. ``API_AZURE__STORAGE_ACCOUNT``). ``make infra-outputs``
             prints them.

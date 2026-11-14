@@ -40,11 +40,13 @@ unconfigured). Core actions log writes at INFO and reads at DEBUG.
   and volume created at once, so files can be uploaded before the first message).
   `GET /workspaces` lists a user's workspaces with their `conversation_id`.
 - `POST /conversations/{id}/turns {prompt}` records the message as a `starting`
-  turn (`202`; `409` while another turn is active), then launches it in the
-  background (`api.launcher.TurnLauncher` → `core.conversations.launch_turn`): a new
-  sandbox from `API_AZURE__SANDBOX_DISK_IMAGE_ID` with the workspace mounted and the
-  turn egress policy, `turn.json` on its local disk, and the runner started
-  detached. A failed launch stops the turn (`error`).
+  turn (`202`; `409` while another turn is active), due at once, and rings the
+  launch doorbell (`LPUSH turns:launch` in Redis). A recovery loop claims the turn
+  and launches it (`core.conversations.launch_turn`): a new sandbox from
+  `API_AZURE__SANDBOX_DISK_IMAGE_ID` with the workspace mounted and the turn
+  egress policy, `turn.json` on its local disk, and the runner started detached.
+  A failed launch fails the turn (`error`). Redis isn't durable, so the ring only
+  wakes a loop sooner; without it the next poll (2 s) finds the turn anyway.
 - A turn that fails, is lost or is stopped (`POST /turns/{id}/stop`, reason
   `cancelled`) goes `stopping` first. It is still active, so the conversation stays
   locked, and its runner gets 409 from then on. It becomes `failed` only once its
@@ -53,15 +55,19 @@ unconfigured). Core actions log writes at INFO and reads at DEBUG.
   every replica; `API_TURN_RECOVERY=false` turns it off). Every status change sets
   `turns.check_at` in its own transaction; the loop claims due turns with
   `FOR UPDATE SKIP LOCKED` (a claim pushes `check_at` out 120 s, so a crashed
-  replica's turns come back) and acts on each one's current status: it deletes the
+  replica's turns come back) and acts on each one's current status: it launches
+  turns waiting for a launch (claimed for 300 s, with slots of their own; a launch
+  lost with its replica is retried until the 10 min launch budget runs out, and
+  one cancelled at shutdown is due again at once), deletes the
   sandbox of every finished or stopping turn, fails stopping turns once the sandbox
   is gone, stops turns past `turns.deadline_at`, and probes a running turn whose
   heartbeat is older than 60 s. The probe fails it as `lost` if the runner is gone,
   or alive but silent for 5 min; a missing heartbeat alone never fails a turn.
 - Launching needs `API_INTERNAL_BASE_URL`, the URL sandboxes reach the API on
   (its public ingress). Turn limits: `API_TURN_TIMEOUT_S` (1800),
-  `API_TURN_MAX_TURNS` (100); `API_LAUNCH_CONCURRENCY` (20) caps launches in flight
-  per process.
+  `API_TURN_MAX_TURNS` (100); `API_LAUNCH_CONCURRENCY` (20) caps the launches the
+  recovery loop runs at once per process. A process with `API_TURN_RECOVERY=false`
+  launches nothing, so some replica must run the loop.
 - `GET /turns/{id}/events` streams a turn's live events as SSE (Bearer auth, so
   browsers use a streaming `fetch`). One message per batch: `id:` is the Redis
   stream id, `data:` is `{"events": [...]}` (`agent_protocol` events). The API

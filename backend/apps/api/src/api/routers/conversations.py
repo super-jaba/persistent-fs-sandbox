@@ -16,9 +16,10 @@ from core.conversations import (
     list_messages,
     start_turn,
 )
+from core.streams import ring_launch
 
 from api.auth.dependencies import CurrentUser
-from api.dependencies import AzureDep, LauncherDep, SessionDep
+from api.dependencies import AzureDep, RedisDep, SessionDep
 from api.responses import (
     UNAUTHORIZED_RESPONSE,
     ErrorResponse,
@@ -258,7 +259,7 @@ async def send_message_route(
     body: TurnRequest,
     user: CurrentUser,
     session: SessionDep,
-    launcher: LauncherDep,
+    redis: RedisDep,
 ) -> TurnResponse:
     """Send a message to the agent in one of the current user's conversations.
 
@@ -282,7 +283,7 @@ async def send_message_route(
         TurnInProgressError,
     ) as exc:
         raise _http(exc) from exc
-    launcher.launch(turn.id)
+    await ring_launch(redis, turn.id)
     return TurnResponse.model_validate(turn)
 
 
