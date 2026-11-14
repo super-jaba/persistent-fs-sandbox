@@ -9,8 +9,11 @@
 
 import { keyVaultEnvSecret } from '../common/types.bicep'
 
-@description('Region for the Container Apps environment (eastus, where Structured tested it).')
+@description('Region for the Container Apps environment, API and migration job. Same region as Postgres (centralus).')
 param location string
+
+@description('Region for the Log Analytics workspace. Kept where it was created (eastus): location is immutable and logs are off the request path.')
+param logAnalyticsLocation string
 
 @description('Log Analytics workspace name (from common/naming.bicep).')
 param logAnalyticsName string
@@ -139,7 +142,7 @@ var apiEnv = concat(
 
 resource logs 'Microsoft.OperationalInsights/workspaces@2025-02-01' = {
   name: logAnalyticsName
-  location: location
+  location: logAnalyticsLocation
   tags: layerTags
   properties: {
     sku: {

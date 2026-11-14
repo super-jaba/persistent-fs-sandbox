@@ -10,7 +10,7 @@ import { postgresServerSettings, redisClusterSettings } from '../common/types.bi
 @description('Storage account name (from common/naming.bicep).')
 param accountName string
 
-@description('Region. Same region as the sandboxes (eastus2).')
+@description('Region for workspace storage. Same region as the sandboxes that mount it (eastus2).')
 param location string
 
 @description('Origins allowed to upload and download blobs directly with signed links, e.g. ["http://localhost:3000"].')
@@ -24,6 +24,9 @@ param blobContributorUserIds string[] = []
 
 @description('Azure Managed Redis cluster name (from common/naming.bicep).')
 param redisName string
+
+@description('Region for Redis. Same region as the API, its only client (centralus).')
+param redisLocation string
 
 @description('Redis SKU and high availability.')
 param redisSettings redisClusterSettings
@@ -128,7 +131,7 @@ resource blobDataContributors 'Microsoft.Authorization/roleAssignments@2022-04-0
 // persistence, and Entra ID is the only way in (access keys are off).
 resource redis 'Microsoft.Cache/redisEnterprise@2026-09-01' = {
   name: redisName
-  location: location
+  location: redisLocation
   tags: layerTags
   sku: {
     name: redisSettings.sku

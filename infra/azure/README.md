@@ -16,10 +16,11 @@ Bicep for the agent platform on the Structured take-home subscription.
 | shared | `slot-h-rg1` | Container registry `cragentsh<suffix>` (Basic, admin user off): AcrPull for the API and sandbox identities | eastus |
 | shared | `slot-h-rg1` | Key Vault `kv-agents-h-<suffix>` (RBAC, purge protection off) for API secrets: Secrets User for the API identity, Secrets Officer for `developerPrincipalIds`. Secrets are created by `make api-secrets`, never by Bicep | eastus |
 | data | `slot-h-rg4` | Storage account `stagentswsh<suffix>` for workspace files: soft delete and versioning, CORS for signed links, Storage Blob Data Contributor for the sandbox identity and `developerPrincipalIds`; shared-key access off (use `--auth-mode login` with `az storage`) | eastus2 |
-| data | `slot-h-rg4` | Azure Managed Redis `redis-agents-h-<suffix>` (`Balanced_B0`, HA off) for live turn events: TLS on port 10000, `EnterpriseCluster`, no persistence, access keys off. Entra ID only: `developerPrincipalIds` and `redisDataPrincipalIds` get the `default` access policy | eastus2 |
+| data | `slot-h-rg4` | Azure Managed Redis `redis-agents-h-cus-<suffix>` (`Balanced_B0`, HA off) for live turn events: TLS on port 10000, `EnterpriseCluster`, no persistence, access keys off. Entra ID only: `developerPrincipalIds` and `redisDataPrincipalIds` get the `default` access policy | centralus |
 | data | `slot-h-rg4` | Postgres flexible server `psql-agents-h-<suffix>` (B1ms, PostgreSQL 18, 32 GB, database `app`). Entra ID only, no password: the API identity is the Entra admin. Firewall allows Azure services (0.0.0.0) only | centralus |
 | compute | `slot-h-rg3` | ACA sandbox group `sbg-agents-h`, with the sandbox identity attached; SandboxGroup Data Owner for the API identity | eastus2 |
-| app | `slot-h-rg2` | Log Analytics `log-agents-h`, Container Apps environment `cae-agents-h`, API app `ca-agents-api-h` (public ingress, 1-3 replicas, never scaled to zero) and manual job `job-agents-migrate-h` (`alembic upgrade head`). The app and job exist only once an image is deployed | eastus |
+| app | `slot-h-rg2` | Log Analytics `log-agents-h` | eastus |
+| app | `slot-h-rg2` | Container Apps environment `cae-agents-h-cus`, API app `ca-agents-api-h-cus` (public ingress, 1-3 replicas, never scaled to zero) and manual job `job-agents-migrate-h-cus` (`alembic upgrade head`). The app and job exist only once an image is deployed | centralus |
 
 The API identity also gets Storage Blob Data Contributor on the workspace
 account and the Redis `default` access policy.
@@ -134,7 +135,7 @@ make sandbox-secrets  # copies sandbox-auth (and model-key, once set) into the s
 make api-image      # ACR Tasks build of api:<sha>; API_BUILDER=docker builds locally instead
 make api-deploy     # creates the app and the job on that image
 make api-migrate    # alembic upgrade head in Azure
-make api-url        # https://ca-agents-api-h.<env domain>
+make api-url        # https://ca-agents-api-h-cus.<env domain>
 ```
 
 **Every release after that:** `make api-image`, `make api-migrate` (switches the
@@ -172,8 +173,48 @@ during the gap. `make api-logs` follows the app's console logs.
 
 **Limits to know:**
 
-- The API (eastus) and Postgres (centralus) are about 25 ms apart, so every
-  query round trip pays that. Container Apps in centralus are untested.
+- The API and Redis run in centralus next to Postgres: the sandboxes reach
+  Postgres only through the API, and one request makes 5-12 sequential queries
+  (eastus to centralus is about 25 ms per round trip). Crossing regions now:
+  one HTTP call per runner request (sandbox, eastus2 -> API), the sandbox
+  control plane and Blob calls from the API (centralus -> eastus2).
+  Container Apps in centralus aren't on Structured's tested list.
 - ACA ingress cuts requests at 240 s: SSE clients reconnect with `Last-Event-ID`.
 - Right after the first deploy, the AcrPull grant can take minutes to apply. If
   the first revision fails to pull, run `make api-deploy` again.
+
+## Moving the API region (one-time cut-over)
+
+Location can't change in place, so the API, its job, its environment and Redis
+got new `-cus` names when they moved from eastus/eastus2 to centralus. Deploys
+are Incremental: the old resources stay until deleted by hand.
+
+1. Wait until no turn is running. Redis holds only live state (event streams,
+   heartbeats, the launch doorbell); running turns would lose them.
+2. Deploy, passing the images the old app runs (`make` reads them from the new
+   app's name, which doesn't exist yet):
+
+   ```bash
+   make infra-deploy \
+     API_IMAGE=$(az containerapp show --name ca-agents-api-h -g slot-h-rg2 \
+       --query "properties.template.containers[0].image" -o tsv) \
+     SANDBOX_DISK_IMAGE_ID=$(az containerapp show --name ca-agents-api-h -g slot-h-rg2 \
+       --query "properties.template.containers[0].env[?name=='API_AZURE__SANDBOX_DISK_IMAGE_ID'].value | [0]" -o tsv)
+   ```
+
+   The what-if it shows must contain only creates. A new environment can take 20 minutes.
+3. Stop the old app right away (deactivating its revision stops every replica).
+   Both apps' recovery loops launch turns from the same Postgres, and a turn the
+   old one launches writes its events to the old Redis:
+
+   ```bash
+   az containerapp revision deactivate --name ca-agents-api-h -g slot-h-rg2 \
+     --revision $(az containerapp show --name ca-agents-api-h -g slot-h-rg2 --query properties.latestRevisionName -o tsv)
+   ```
+4. `make api-migrate` (a no-op when the schema is current), `make api-url`, then
+   check `/health` and run a full turn. Set `VITE_API_URL` to the new URL and
+   take `API_REDIS_URL` for local `.env` files from `make infra-outputs`.
+   To roll back, `az containerapp revision activate` the old revision.
+5. Once the new app has run cleanly, delete the old app, job, environment
+   (`slot-h-rg2`) and Redis (`slot-h-rg4`) one at a time by exact resource id.
+   Never delete a group.

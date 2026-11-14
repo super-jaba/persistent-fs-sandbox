@@ -23,8 +23,11 @@ param slot string
 @description('Region for shared resources (identities, registry, Key Vault). eastus.')
 param sharedLocation string
 
-@description('Region for the Container Apps environment, API and migration job. eastus.')
+@description('Region for the Container Apps environment, API and migration job. centralus, next to Postgres.')
 param appLocation string
+
+@description('Region for the Log Analytics workspace the environment logs to. eastus (where it was created).')
+param logAnalyticsLocation string
 
 @description('Region for Postgres. Flexible Server: centralus only.')
 param postgresLocation string
@@ -41,8 +44,11 @@ param sandboxDiskImageId string = ''
 @description('API env vars backed by Key Vault secrets (make api-secrets creates them).')
 param apiKeyVaultSecrets keyVaultEnvSecret[]
 
-@description('Region for workspace storage and Redis. Same region as the sandboxes (eastus2).')
+@description('Region for workspace storage. Same region as the sandboxes (eastus2).')
 param storageLocation string
+
+@description('Region for Redis. Same region as the API, its only client (centralus).')
+param redisLocation string
 
 @description('Origins allowed to upload and download workspace files straight from Blob, e.g. ["http://localhost:3000"].')
 param corsOrigins string[]
@@ -99,6 +105,7 @@ module data 'layers/data.bicep' = {
     ]
     blobContributorUserIds: developerPrincipalIds
     redisName: n.redis
+    redisLocation: redisLocation
     redisSettings: redisSettings
     redisAccessObjectIds: concat(developerPrincipalIds, [shared.outputs.apiIdentityPrincipalId], redisDataPrincipalIds)
     postgresName: n.postgres
@@ -130,6 +137,7 @@ module app 'layers/app.bicep' = {
   scope: resourceGroup(n.resourceGroups.app)
   params: {
     location: appLocation
+    logAnalyticsLocation: logAnalyticsLocation
     logAnalyticsName: n.logAnalytics
     environmentName: n.appEnvironment
     apiAppName: n.apiApp

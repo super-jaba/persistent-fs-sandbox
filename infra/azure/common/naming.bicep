@@ -25,14 +25,16 @@ func names(slot string) object => {
   // 'st' + 'agents' + 'ws' + slot + 6 = 17 characters.
   workspaceStorage: 'st${project}ws${slot}${take(uniqueString(subscription().id, slot), 6)}'
   // Azure Managed Redis; the host name <name>.<region>.redis.azure.net is global.
-  redis: 'redis-${project}-${slot}-${take(uniqueString(subscription().id, slot), 6)}'
+  // '-cus' (and on the app names below): moved to centralus next to Postgres.
+  // Location can't change in place, so a move takes new names.
+  redis: 'redis-${project}-${slot}-cus-${take(uniqueString(subscription().id, slot), 6)}'
   // Registry names: 5-50 alphanumerics, no hyphens.
   registry: 'cr${project}${slot}${take(uniqueString(subscription().id, slot), 6)}'
   // Key Vault names: 3-24 characters; a deleted vault keeps its name for 90 days.
   keyVault: 'kv-${project}-${slot}-${take(uniqueString(subscription().id, slot), 6)}'
   postgres: 'psql-${project}-${slot}-${take(uniqueString(subscription().id, slot), 6)}'
   logAnalytics: 'log-${project}-${slot}'
-  appEnvironment: 'cae-${project}-${slot}'
-  apiApp: 'ca-${project}-api-${slot}'
-  migrateJob: 'job-${project}-migrate-${slot}'
+  appEnvironment: 'cae-${project}-${slot}-cus'
+  apiApp: 'ca-${project}-api-${slot}-cus'
+  migrateJob: 'job-${project}-migrate-${slot}-cus'
 }
