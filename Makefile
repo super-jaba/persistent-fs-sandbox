@@ -158,8 +158,8 @@ INFRA_SOURCES    := $(shell find $(INFRA_DIR) -name '*.bicep' -o -name '*.bicepp
 
 # Names fixed by common/naming.bicep (no random suffix).
 APP_RG          ?= slot-h-rg2
-API_APP         ?= ca-agents-api-h
-MIGRATE_JOB     ?= job-agents-migrate-h
+API_APP         ?= ca-agents-api-h-cus
+MIGRATE_JOB     ?= job-agents-migrate-h-cus
 # The image the API runs now (empty before the first api-deploy). Infra deploys
 # pass it on, so they never roll the app back. Recursive: only queried when used.
 API_IMAGE       ?= $(shell az containerapp show --name $(API_APP) --resource-group $(APP_RG) \

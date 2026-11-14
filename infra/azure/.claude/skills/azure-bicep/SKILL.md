@@ -58,8 +58,12 @@ Read `main.bicep` for what actually exists today; this table is the intended spl
    Add the GUID to `common/roles.bicep` when first used. Anything else fails with AuthorizationFailed.
 6. **Each layer takes its own `location` param.** Region limits:
    sandboxes eastus2, Postgres centralus, Cosmos eastus2, everything else eastus.
-   Exceptions we chose: workspace storage and Redis sit in eastus2 next to the sandboxes;
-   the data layer therefore takes a second `postgresLocation` (centralus).
+   Exceptions we chose: workspace storage sits in eastus2 next to the sandboxes; the API
+   (Container Apps) and Redis sit in centralus next to Postgres, because every
+   sandbox -> Postgres path goes through the API. The data layer therefore takes
+   `postgresLocation` and `redisLocation`; Log Analytics keeps `logAnalyticsLocation`
+   (eastus, where it was created). Location is immutable: moving a resource means a
+   new name in `common/naming.bicep` and a hand-run cut-over (see README).
    Redis is Azure Managed Redis (`Microsoft.Cache/redisEnterprise`); Azure Cache for
    Redis is retiring and closed to new customers.
 7. **Tags:** `main.bicep` sets `project`, `slot`, `managedBy`; each layer adds `layer`.

@@ -6,13 +6,18 @@ param slot = 'h'
 
 // Region limits from Structured's sandbox handout:
 //   ACA Sandboxes -> eastus2 only; Postgres -> centralus only; everything else eastus.
-//   Workspace storage sits next to the sandboxes that mount it; Redis next to both.
+// The sandboxes reach Postgres only through the API, and a request makes 5-12
+// sequential queries, so the API sits next to Postgres; Redis (used only by the
+// API) sits next to the API. What still crosses regions is one call per runner
+// request (sandbox -> API) and the sandbox control plane, in eastus2.
+// Workspace storage sits next to the sandboxes that mount it.
 param sharedLocation = 'eastus'
 param storageLocation = 'eastus2'
 param sandboxLocation = 'eastus2'
-// Container Apps were tested in eastus; Postgres Flexible Server is centralus only.
-param appLocation = 'eastus'
 param postgresLocation = 'centralus'
+param appLocation = 'centralus'
+param redisLocation = 'centralus'
+param logAnalyticsLocation = 'eastus'
 
 // Browsers upload and download workspace files straight to Blob.
 param corsOrigins = ['http://localhost:3000']

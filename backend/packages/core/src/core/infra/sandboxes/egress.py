@@ -36,7 +36,7 @@ def build_egress_policy(api_host: str) -> EgressPolicy:
 
     Args:
         api_host: Host name of the API's ``/internal`` routes, without scheme or
-            port, e.g. ``ca-agents-api-h.<env>.eastus.azurecontainerapps.io``.
+            port, e.g. ``ca-agents-api-h-cus.<env>.centralus.azurecontainerapps.io``.
 
     Returns:
         The policy to pass to ``begin_create_sandbox``.
