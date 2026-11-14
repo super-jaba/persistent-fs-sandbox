@@ -383,7 +383,8 @@ async def ingest_entries(
     Entries already saved (same ``entry_key``, also within the batch) are
     skipped, so a runner may resend freely. New ones get consecutive ``seq``
     numbers in batch order, assigned under the conversation row lock, so there
-    are no gaps. Entries too large for Postgres go to ``payloads`` first. Sets the
+    are no gaps. Entries too large for Postgres go to ``payloads`` first, before
+    the lock is taken and with no connection held. Sets the
     conversation's ``session_id`` on the first save, in the same transaction.
 
     Args:
@@ -404,12 +405,21 @@ async def ingest_entries(
         SessionMismatchError: If the conversation has another session id.
     """
     session_id = _parse_session_id(session_id)
-    turn, conversation = await _lock_running_turn(session, turn_id=turn_id, token=token)
-    _claim_session_id(conversation, session_id)
-
     keyed: dict[str, Mapping[str, Any]] = {}
     for entry in entries:
         keyed.setdefault(entry_key(entry), entry)
+    large = {
+        key: encoded
+        for key, entry in keyed.items()
+        if not stores_inline(encoded := encode_entry(entry))
+    }
+    if large:
+        await _put_payloads(
+            session, payloads, turn_id=turn_id, token=token, blobs=large
+        )
+
+    turn, conversation = await _lock_running_turn(session, turn_id=turn_id, token=token)
+    _claim_session_id(conversation, session_id)
     if keyed:
         existing = set(
             await session.scalars(
@@ -436,14 +446,10 @@ async def ingest_entries(
             entry_key=key,
             kind=entry_kind(entry),
         )
-        encoded = encode_entry(entry)
-        if stores_inline(encoded):
-            row.data = dict(entry)
+        if key in large:
+            row.payload_ref = payload_path(conversation.id, key)
         else:
-            # Before the commit: the path is deterministic, so a retried batch
-            # overwrites it and a blob left by a failed commit is harmless.
-            row.payload_ref = path = payload_path(conversation.id, key)
-            await payloads.put(path, encoded)
+            row.data = dict(entry)
         rows.append(row)
 
     session.add_all(rows)
@@ -741,6 +747,27 @@ async def _lock_turn_with_token(
     if turn is None:
         raise TurnNotActiveError(f"Turn {turn_id} is not running.")
     return turn, conversation
+
+
+async def _put_payloads(
+    session: AsyncSession,
+    payloads: TranscriptBlobStore,
+    *,
+    turn_id: uuid.UUID,
+    token: str,
+    blobs: Mapping[str, bytes],
+) -> None:
+    # Before the row lock, and with the read transaction ended, so no connection
+    # is held during the uploads. The token is checked first: only the turn's
+    # runner may write its conversation's paths. The paths are deterministic, so a
+    # retried batch overwrites them and a blob left by a failed commit is harmless.
+    turn = await session.get(Turn, turn_id)
+    if turn is None or not token_matches(token, turn.token_hash):
+        raise InvalidTurnTokenError(f"Not allowed to write to turn {turn_id}.")
+    conversation_id = turn.conversation_id
+    await session.commit()
+    for key, data in blobs.items():
+        await payloads.put(payload_path(conversation_id, key), data)
 
 
 async def _lock_turn(session: AsyncSession, *, turn_id: uuid.UUID) -> Turn:

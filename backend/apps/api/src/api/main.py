@@ -1,6 +1,8 @@
 import asyncio
+import uuid
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager, suppress
+from typing import Any
 
 import uvicorn
 from fastapi import FastAPI
@@ -46,7 +48,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             DatabaseSessionManager.from_url(
                 settings.DATABASE_URL,
                 entra_auth=settings.DATABASE_ENTRA_AUTH,
-                pool_pre_ping=True,
+                **_engine_options(settings),
             ) as db,
             open_azure_infra(settings.AZURE) as azure,
             open_redis(
@@ -118,6 +120,27 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(turns.router)
     app.include_router(internal.router)
     return app
+
+
+def _engine_options(settings: Settings) -> dict[str, Any]:
+    options: dict[str, Any] = {
+        "pool_size": settings.DATABASE_POOL_SIZE,
+        "max_overflow": settings.DATABASE_MAX_OVERFLOW,
+        "pool_timeout": settings.DATABASE_POOL_TIMEOUT_S,
+        "pool_pre_ping": True,
+        # Below the server's idle limits, so a pooled connection is never stale.
+        "pool_recycle": 1800,
+    }
+    if settings.DATABASE_PGBOUNCER:
+        # In transaction mode consecutive statements may run on different server
+        # connections, so nothing prepared may be reused: no caches, and unique
+        # names so two clients' statements never collide on one server connection.
+        options["connect_args"] = {
+            "prepared_statement_cache_size": 0,  # SQLAlchemy's cache
+            "statement_cache_size": 0,  # asyncpg's own
+            "prepared_statement_name_func": lambda: f"__asyncpg_{uuid.uuid4()}__",
+        }
+    return options
 
 
 def _launch_config(settings: Settings) -> TurnLaunchConfig | None:

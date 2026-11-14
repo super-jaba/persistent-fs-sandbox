@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.infra.azure import AzureInfra
 from core.infra.database.tables import Conversation, Workspace, WorkspaceStatus
+from core.infra.errors import VolumeInUseError
 from core.infra.storage import BlobEntry, SignedUrl, WorkspaceBlobStore
 
 from .errors import WorkspaceFileNotFoundError, WorkspaceNotFoundError
@@ -49,11 +50,14 @@ async def ensure_workspace_storage(
     """Make sure a workspace has its blob container and sandbox volume.
 
     Idempotent: safe to call any number of times, concurrently, and after a crash.
-    Calls for one workspace are serialised by a row lock held for the Azure calls,
-    so ``delete_workspace`` can't remove the storage while it is being created.
+    No lock or transaction is held during the Azure calls, which can take seconds:
+    the status is read again after them instead. If ``delete_workspace`` started
+    meanwhile, it may have removed the storage before these calls recreated it, so
+    this call deletes it again and fails.
 
     Args:
-        session: Session to write with. It is committed on success.
+        session: Session to read with. Its transaction is ended before the Azure
+            calls.
         infra: Azure clients to create the storage with.
         workspace_id: Id of the workspace.
 
@@ -64,12 +68,12 @@ async def ensure_workspace_storage(
         WorkspaceNotFoundError: If the workspace doesn't exist or is being or has
             been deleted.
     """
-    # populate_existing: a copy already in the session must not skip the lock.
-    workspace = await session.get(
-        Workspace, workspace_id, with_for_update=True, populate_existing=True
-    )
+    # populate_existing: a copy already in the session may be stale.
+    workspace = await session.get(Workspace, workspace_id, populate_existing=True)
     if workspace is None or workspace.status != WorkspaceStatus.ACTIVE:
         raise WorkspaceNotFoundError(f"Workspace {workspace_id} not found.")
+    # Ends the read: the connection goes back to the pool for the Azure calls.
+    await session.commit()
     logger.info("Ensuring storage of workspace %s", workspace_id)
 
     name = workspace.storage_name
@@ -78,10 +82,31 @@ async def ensure_workspace_storage(
         name, container_resource_id=infra.blobs.container_resource_id(name)
     )
 
-    # Nothing changed on the row; committing releases the lock.
+    status = await session.scalar(
+        select(Workspace.status).where(Workspace.id == workspace_id)
+    )
     await session.commit()
+    if status != WorkspaceStatus.ACTIVE:
+        # Still active here means any delete marks it later, so its deletes come
+        # after the calls above. Otherwise they may have come before.
+        logger.warning(
+            "Workspace %s was deleted while its storage was ensured", workspace_id
+        )
+        await _delete_storage_again(infra, name)
+        raise WorkspaceNotFoundError(f"Workspace {workspace_id} not found.")
     logger.info("Workspace %s storage is ready", workspace_id)
     return workspace
+
+
+async def _delete_storage_again(infra: AzureInfra, name: str) -> None:
+    try:
+        # The volume before the container, like delete_workspace.
+        await infra.sandboxes.delete_volume(name)
+    except VolumeInUseError:
+        # Its sandboxes aren't deleted yet, so delete_workspace hasn't reached the
+        # volume and will delete both itself.
+        return
+    await infra.blobs.delete_container(name)
 
 
 async def delete_workspace(
@@ -105,8 +130,8 @@ async def delete_workspace(
             deleted.
         TimeoutError: If a sandbox or the volume still exists after the wait.
     """
-    # The UPDATE waits out an ensure_workspace_storage holding the row, so storage
-    # it is creating can't appear after the deletes below.
+    # An ensure_workspace_storage running meanwhile sees this status after its
+    # Azure calls and deletes what it recreated, so no storage outlives the deletes.
     workspace = await session.scalar(
         update(Workspace)
         .where(
@@ -231,6 +256,8 @@ async def list_files(
     """
     logger.debug("Listing %r in workspace %s", path, workspace_id)
     workspace = await get_workspace(session, workspace_id=workspace_id, user_id=user_id)
+    # Ends the read: the connection goes back to the pool for the Blob calls.
+    await session.commit()
     entries = await blobs.list_dir(workspace.storage_name, normalize_dir_path(path))
     return sorted(entries, key=lambda entry: (entry.kind != "folder", entry.path))
 
@@ -264,6 +291,8 @@ async def create_upload_url(
     """
     logger.info("Creating upload URL for %r in workspace %s", path, workspace_id)
     workspace = await get_workspace(session, workspace_id=workspace_id, user_id=user_id)
+    # Ends the read: the connection goes back to the pool for the Blob calls.
+    await session.commit()
     return await blobs.signed_url(
         workspace.storage_name,
         normalize_file_path(path),
@@ -301,6 +330,8 @@ async def create_download_url(
     logger.debug("Creating download URL for %r in workspace %s", path, workspace_id)
     workspace = await get_workspace(session, workspace_id=workspace_id, user_id=user_id)
     path = normalize_file_path(path)
+    # Ends the read: the connection goes back to the pool for the Blob calls.
+    await session.commit()
     if not await blobs.exists(workspace.storage_name, path):
         raise WorkspaceFileNotFoundError(f"File {path!r} not found.")
     return await blobs.signed_url(

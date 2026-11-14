@@ -4,7 +4,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 
 import pytest
-from sqlalchemy import event
+from sqlalchemy import event, select
 
 from core.conversations import (
     InvalidTurnTokenError,
@@ -441,5 +441,57 @@ def test_a_resumed_session_streams_every_entry_in_order(run):
         assert [entry["n"] for entry in loaded] == list(range(2 * _LOAD_BATCH_SIZE))
         assert loaded == entries
         assert calls.checkouts == 3
+
+    run(body)
+
+
+def test_large_entries_are_uploaded_with_no_connection_held(run):
+    async def body(world):
+        turn, token = await _running(world)
+        session_id = str(uuid.uuid4())
+        pool = world.db.engine.pool
+        held: list[int] = []
+
+        class Payloads(_Payloads):
+            async def put(self, path: str, data: bytes) -> None:
+                held.append(pool.checkedout())
+                await super().put(path, data)
+
+        payloads = Payloads()
+        large = "x" * (INLINE_PAYLOAD_LIMIT + 1)
+        entries = [
+            {"uuid": str(uuid.uuid4()), "type": "user", "message": {"content": large}},
+            {"uuid": str(uuid.uuid4()), "type": "user"},
+        ]
+
+        async def save(token=token):
+            async with world.db.session() as session:
+                return await ingest_entries(
+                    session,
+                    payloads,
+                    turn_id=turn.id,
+                    token=token,
+                    session_id=session_id,
+                    entries=entries,
+                )
+
+        with pytest.raises(InvalidTurnTokenError):
+            await save(token="wrong")
+        assert payloads.blobs == {}
+
+        assert await save() == 2
+        assert await save() == 0  # a resend stores nothing twice
+        assert held == [0, 0]
+        async with world.db.session() as session:
+            rows = (
+                await session.scalars(
+                    select(SessionEntry)
+                    .where(SessionEntry.conversation_id == turn.conversation_id)
+                    .order_by(SessionEntry.seq)
+                )
+            ).all()
+            assert [row.seq for row in rows] == [1, 2]
+            assert rows[0].payload_ref in payloads.blobs and rows[0].data is None
+            assert rows[1].payload_ref is None and rows[1].data == entries[1]
 
     run(body)
