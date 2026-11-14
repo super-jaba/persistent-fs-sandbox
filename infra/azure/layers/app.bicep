@@ -57,6 +57,9 @@ param postgresHost string
 @description('Postgres database name.')
 param postgresDatabase string
 
+@description('Whether the server runs built-in PgBouncer: the API then connects through it (port 6432).')
+param postgresPgbouncer bool
+
 @description('Redis host name.')
 param redisHost string
 
@@ -91,7 +94,11 @@ var layerTags = union(tags, { layer: 'app' })
 var deployApi = !empty(apiImage)
 
 // Entra-only Postgres: the user is the identity's name and the password a token.
+// The API goes through PgBouncer when the server has it, so replicas share a few
+// server connections; migrations always connect directly, since DDL shouldn't run
+// through a transaction pooler.
 var databaseUrl = 'postgresql+asyncpg://${apiIdentityName}@${postgresHost}:5432/${postgresDatabase}?ssl=require'
+var apiDatabaseUrl = 'postgresql+asyncpg://${apiIdentityName}@${postgresHost}:${postgresPgbouncer ? 6432 : 5432}/${postgresDatabase}?ssl=require'
 
 var registries = [
   {
@@ -121,8 +128,9 @@ var apiEnv = concat(
     { name: 'API_DEBUG', value: 'false' }
     { name: 'API_LOG_LEVEL', value: 'INFO' }
     { name: 'API_CORS_ORIGINS', value: string(corsOrigins) }
-    { name: 'API_DATABASE_URL', value: databaseUrl }
+    { name: 'API_DATABASE_URL', value: apiDatabaseUrl }
     { name: 'API_DATABASE_ENTRA_AUTH', value: 'true' }
+    { name: 'API_DATABASE_PGBOUNCER', value: string(postgresPgbouncer) }
     { name: 'API_REDIS_URL', value: 'rediss://${redisHost}:${redisPort}' }
     // Access keys are off: the identity signs in with Entra tokens.
     { name: 'API_REDIS_ENTRA_AUTH', value: 'true' }

@@ -152,6 +152,7 @@ module app 'layers/app.bicep' = {
     corsOrigins: corsOrigins
     postgresHost: data.outputs.postgresHost
     postgresDatabase: data.outputs.postgresDatabase
+    postgresPgbouncer: data.outputs.postgresPgbouncer
     redisHost: data.outputs.redisHost
     redisPort: data.outputs.redisPort
     storageAccountName: data.outputs.workspaceStorageName

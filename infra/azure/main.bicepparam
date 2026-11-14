@@ -49,10 +49,15 @@ param redisSettings = {
 
 param redisDataPrincipalIds = []
 
-// Smallest burstable server (about $18/month with 32 GB). Same major version as infra/local.
+// General Purpose, 2 vCores / 8 GiB (about $140/month with 32 GB): no CPU credits
+// to run out under load, and built-in PgBouncer (Burstable has none), so API
+// replicas share a pool of server connections. B1ms (1 vCore, 50 connections)
+// is too tight for 3 API replicas. Going back to Burstable: turn pgbouncer.enabled
+// off by hand first (Azure refuses the tier change while it is on), then deploy.
+// Same major version as infra/local.
 param postgresSettings = {
-  sku: 'Standard_B1ms'
-  tier: 'Burstable'
+  sku: 'Standard_D2ds_v5'
+  tier: 'GeneralPurpose'
   version: '18'
   storageSizeGB: 32
 }
