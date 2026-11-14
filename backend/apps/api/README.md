@@ -96,7 +96,9 @@ The runner first checks in (`POST /internal/turns/{id}/start`), before the agent
 does anything. That moves the turn from `starting` to `running` and opens its live
 stream; a turn stopped before then is already `failed`, so the check-in gets 409
 and the runner exits without starting the agent. Every other route needs a running
-turn. A turn that is no longer running gets 409, and the runner must stop. Entries of
+turn. A turn that is no longer running gets 409, and the runner must stop; saves of
+entries are the exception, taken while the turn is stopping too, so one under way
+when the user stops the turn is kept. Entries of
 a session other than the conversation's get 422; the runner reports the turn failed. The events
 route checks the token against the hash cached in Redis at launch (the database
 only on a cache miss), then appends the batch to the turn's stream; a resent batch

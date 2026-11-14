@@ -387,6 +387,10 @@ async def ingest_entries(
     the lock is taken and with no connection held. Sets the
     conversation's ``session_id`` on the first save, in the same transaction.
 
+    A ``stopping`` turn still takes saves: one under way when the user stops the
+    turn is kept. Saves are refused only once the turn has finished, which for a
+    stopped turn is after its sandbox is gone, so no runner is left to send any.
+
     Args:
         session: Session to write with. It is committed on success.
         payloads: Store for entries too large to keep inline.
@@ -401,7 +405,7 @@ async def ingest_entries(
     Raises:
         InvalidSessionIdError: If ``session_id`` is not a UUID.
         InvalidTurnTokenError: If the turn doesn't exist or the token isn't its.
-        TurnNotActiveError: If the turn isn't ``running``.
+        TurnNotActiveError: If the turn isn't ``running`` or ``stopping``.
         SessionMismatchError: If the conversation has another session id.
     """
     session_id = _parse_session_id(session_id)
@@ -418,7 +422,11 @@ async def ingest_entries(
             session, payloads, turn_id=turn_id, token=token, blobs=large
         )
 
-    turn, conversation = await _lock_running_turn(session, turn_id=turn_id, token=token)
+    turn, conversation = await _lock_turn_with_token(
+        session, turn_id=turn_id, token=token
+    )
+    if turn.status not in (TurnStatus.RUNNING, TurnStatus.STOPPING):
+        raise TurnNotActiveError(f"Turn {turn_id} is not running.")
     _claim_session_id(conversation, session_id)
     if keyed:
         existing = set(
@@ -589,7 +597,8 @@ async def stop_turn(
 
     For when the runner can't report (the launch failed, the runner is lost, the
     turn ran past its deadline) or the user cancels. Needs no token. From then on
-    every runner call gets ``TurnNotActiveError``.
+    every runner call gets ``TurnNotActiveError``, except saves of entries
+    (``ingest_entries``), taken until the turn has finished.
 
     - ``starting``: the agent hasn't done anything (its runner hasn't checked
       in), so the turn is ``failed`` at once and the conversation is free.
