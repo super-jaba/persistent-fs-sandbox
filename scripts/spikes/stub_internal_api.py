@@ -21,6 +21,7 @@ Switches for the failure-path checks:
     --conflict              answer 409 to every entries POST (turn superseded)
     --empty-history         return no entries on load (history missing)
     --conflict-heartbeat    answer 409 to every heartbeat (turn being stopped)
+    --conflict-start        answer 409 to the check-in (turn stopped before it started)
 
 It logs every request, the entry types of each saved batch, and (spike 3) any
 tool_result whose tool_use it hasn't received yet.
@@ -46,6 +47,7 @@ from agent_protocol import (
     TURN_ENTRIES,
     TURN_EVENTS,
     TURN_HEARTBEAT,
+    TURN_START,
     EntryAck,
     EntryBatch,
     EventBatch,
@@ -65,7 +67,8 @@ def build_app(args: argparse.Namespace) -> FastAPI:
     )
     turn_id = uuid.uuid4()
     token = secrets.token_urlsafe(32)
-    turn = {"status": "running", "entry_posts": 0}
+    # Running once the runner checks in, as in the API.
+    turn = {"status": "starting", "entry_posts": 0}
     keys = {_key(entry) for entry in state["entries"]}
     tool_uses = {
         block["id"]
@@ -107,6 +110,17 @@ def build_app(args: argparse.Namespace) -> FastAPI:
         return f"+{time.monotonic() - started:7.2f}s"
 
     app = FastAPI()
+
+    @app.post(TURN_START, status_code=204)
+    async def start(
+        turn_id: uuid.UUID, authorization: str | None = Header(None)
+    ) -> None:
+        check(authorization, turn_id)
+        if args.conflict_start or turn["status"] not in ("starting", "running"):
+            logger.info("%s check-in -> 409", stamp())
+            raise HTTPException(409, "turn stopped before it started")
+        turn["status"] = "running"
+        logger.info("%s check-in", stamp())
 
     @app.get(SESSION_ENTRIES)
     async def load(session_id: uuid.UUID, authorization: str | None = Header(None)):
@@ -242,6 +256,7 @@ def main() -> None:
     parser.add_argument("--conflict", action="store_true")
     parser.add_argument("--empty-history", action="store_true")
     parser.add_argument("--conflict-heartbeat", action="store_true")
+    parser.add_argument("--conflict-start", action="store_true")
     args = parser.parse_args()
     args.base_url = args.base_url or f"http://{args.host}:{args.port}"
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s: %(message)s")

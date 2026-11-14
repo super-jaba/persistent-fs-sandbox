@@ -20,6 +20,7 @@ from agent_protocol import (
     TURN_ENTRIES,
     TURN_EVENTS,
     TURN_HEARTBEAT,
+    TURN_START,
     EntryAck,
     EntryBatch,
     EventBatch,
@@ -65,6 +66,7 @@ class ApiClient:
             retry_s=settings.SAVE_RETRY_S,
             request_timeout_s=settings.REQUEST_TIMEOUT_S,
         ) as api:
+            await api.start()
             entries = await api.load_entries(spec.session_id)
             await api.post_entries(EntryBatch(session_id=sid, entries=new))
             await api.complete(TurnResult(status=TurnOutcome.COMPLETED))
@@ -116,6 +118,25 @@ class ApiClient:
         tb: TracebackType | None,
     ) -> None:
         await self._http.aclose()
+
+    async def start(self) -> None:
+        """Check in with the API; call it before the agent does anything.
+
+        Only a successful check-in lets the agent start: the API answers 409 if
+        the turn was stopped first. Retried like a save; repeating a check-in that
+        succeeded is harmless.
+
+        Raises:
+            Superseded: The turn was stopped before it started.
+            Rejected: The API refused the request (4xx other than 409).
+            ApiUnavailable: The API kept failing for the whole retry window.
+        """
+        path = TURN_START.format(turn_id=self._turn_id)
+
+        async def attempt() -> None:
+            _raise_for_status(await self._http.post(path))
+
+        await self._retrying("check in", attempt)
 
     async def load_entries(self, session_id: uuid.UUID | str) -> list[dict[str, Any]]:
         """Fetch every saved transcript entry of a session, in ``seq`` order.

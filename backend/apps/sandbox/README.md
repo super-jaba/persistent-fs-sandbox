@@ -15,9 +15,9 @@ It never imports `core` and holds no secrets. The egress proxy adds the Anthropi
 | --- | --- |
 | `main.py` | Entry point (`runner`): reads settings and spec, runs the turn, sets the exit code |
 | `settings.py` | `Settings`: `RUNNER_`-prefixed env vars (pydantic-settings) |
-| `turn.py` | Orchestration: SDK options, heartbeats, message loop, timeout, final flush, result |
+| `turn.py` | Orchestration: check-in, SDK options, heartbeats, message loop, timeout, final flush, result |
 | `events.py` | `LiveEvents`: stream events mapped to live events, sent in the background |
-| `client.py` | `ApiClient`, the httpx client for the API's `/internal` routes: response policy, retries, heartbeat |
+| `client.py` | `ApiClient`, the httpx client for the API's `/internal` routes: response policy, retries, check-in, heartbeat |
 | `store.py` | `LoadOnlyStore`: SDK `SessionStore` that only loads (resume); `append()` is a no-op |
 | `shipper.py` | `TranscriptShipper`: sends unacknowledged transcript lines, in batches of up to 8 MiB |
 | `hooks.py` | Save-point hooks and the background-Bash guard |
@@ -47,9 +47,19 @@ the end the runner sends what is left (up to 3 s) before reporting the result, s
 the UI gets the last deltas before the API ends the stream. The runner never
 sends `turn_status`; the API does.
 
+## Check-in
+
+Before anything else, the runner sends `POST /internal/turns/{turn_id}/start` and
+waits for the answer, retrying like a save. Only that makes the turn `running`; a
+turn stopped before then is already `failed`, so the API answers 409 and the runner
+exits (code 2) without starting the agent. That way a turn the API has finished
+never has an agent changing the workspace. If the check-in can't get through, the
+runner exits (code 3) and the API fails the turn a minute after launch.
+
 ## Heartbeats
 
-From before the agent starts (loading the history can take up to a minute) until
+From the check-in, before the agent starts (loading the history can take up to a
+minute), until
 the result is reported, a task sends `POST /internal/turns/{turn_id}/heartbeat`
 every `RUNNER_HEARTBEAT_INTERVAL_S` (15 s): one attempt each, a failure is only
 logged. The API's recovery loop probes a runner it hasn't heard from in 60 s, and
@@ -66,7 +76,7 @@ CLI still runs until the turn's timeout.
 | 0 | Completed and reported |
 | 1 | Failed (`log_unavailable`, `history_unavailable`, `timeout` or `error`) and reported |
 | 2 | Superseded: the API answered 409; nothing reported |
-| 3 | Couldn't report the result (or couldn't read `turn.json`) |
+| 3 | Couldn't report the result (or check in, or read `turn.json`) |
 
 ## Settings
 

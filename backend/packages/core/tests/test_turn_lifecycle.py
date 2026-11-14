@@ -1,16 +1,23 @@
 import pytest
 
 from core.conversations import (
+    InvalidTurnTokenError,
     TurnInProgressError,
     TurnNotActiveError,
     complete_turn,
     finish_stopped_turn,
     list_messages,
+    set_turn_launched,
     set_turn_running,
     start_turn,
     stop_turn,
 )
-from core.conversations.actions import BOOT_S, HARD_GRACE_S, LAUNCH_BUDGET_S
+from core.conversations.actions import (
+    CHECK_IN_S,
+    FIRST_CHECK_S,
+    HARD_GRACE_S,
+    LAUNCH_BUDGET_S,
+)
 from core.infra.database.tables import (
     Conversation,
     EntryKind,
@@ -20,8 +27,8 @@ from core.infra.database.tables import (
 )
 
 
-async def _running(world):
-    """A turn started and moved to running, with its runner's token."""
+async def _started(world):
+    """A turn just started, in a conversation of its own."""
     seed = await world.make_turn(TurnStatus.COMPLETED, check_in_s=None)
     async with world.db.session() as session:
         conversation = await session.get(Conversation, seed.conversation_id)
@@ -33,42 +40,125 @@ async def _running(world):
         )
         session.expunge(turn)
     world.turn_ids.append(turn.id)
+    return turn
+
+
+async def _launched(world):
+    """A turn launched in a sandbox, still starting, with its runner's token."""
+    turn = await _started(world)
     async with world.db.session() as session:
-        turn, token = await set_turn_running(
-            session, turn_id=turn.id, sandbox_id="sbx-1", timeout_s=1800
+        turn, token = await set_turn_launched(
+            session, turn_id=turn.id, sandbox_id="sbx-1"
         )
         session.expunge(turn)
     return turn, token
 
 
+async def _check_in(world, turn_id, token):
+    async with world.db.session() as session:
+        turn = await set_turn_running(
+            session, turn_id=turn_id, token=token, timeout_s=1800
+        )
+        session.expunge(turn)
+    return turn
+
+
+async def _running(world):
+    """A turn whose runner has checked in, with the runner's token."""
+    turn, token = await _launched(world)
+    return await _check_in(world, turn.id, token), token
+
+
+async def _start_another(world, conversation_id):
+    async with world.db.session() as session:
+        conversation = await session.get(Conversation, conversation_id)
+        turn = await start_turn(
+            session,
+            conversation_id=conversation_id,
+            user_id=conversation.owner_id,
+            prompt="Next",
+        )
+        session.expunge(turn)
+    world.turn_ids.append(turn.id)
+    return turn
+
+
 def test_transitions_schedule_the_recovery_loop(run):
     async def body(world):
-        seed = await world.make_turn(TurnStatus.COMPLETED, check_in_s=None)
-        async with world.db.session() as session:
-            conversation = await session.get(Conversation, seed.conversation_id)
-            started = await start_turn(
-                session,
-                conversation_id=seed.conversation_id,
-                user_id=conversation.owner_id,
-                prompt="Do it",
-            )
-            session.expunge(started)
-        world.turn_ids.append(started.id)
+        started = await _started(world)
         budget = (started.deadline_at - started.started_at).total_seconds()
         async with world.db.session() as session:
-            running, _ = await set_turn_running(
-                session, turn_id=started.id, sandbox_id="sbx-1", timeout_s=1800
+            launched, token = await set_turn_launched(
+                session, turn_id=started.id, sandbox_id="sbx-1"
             )
-            session.expunge(running)
+            session.expunge(launched)
+        check_in_window = await world.check_in_s(started.id)
+        running = await _check_in(world, started.id, token)
 
         assert started.check_at == started.deadline_at
         assert budget == pytest.approx(LAUNCH_BUDGET_S, abs=1)
+        assert launched.status == TurnStatus.STARTING
+        assert launched.check_at == launched.deadline_at
+        assert check_in_window == pytest.approx(CHECK_IN_S, abs=2)
+        assert running.status == TurnStatus.RUNNING
         assert (running.check_at - running.last_seen_at).total_seconds() == (
-            pytest.approx(BOOT_S, abs=1)
+            pytest.approx(FIRST_CHECK_S, abs=1)
         )
         assert (running.deadline_at - running.last_seen_at).total_seconds() == (
             pytest.approx(1800 + HARD_GRACE_S, abs=1)
         )
+
+    run(body)
+
+
+def test_a_turn_stopped_before_its_runner_checks_in_fails_at_once(run):
+    async def body(world):
+        turn, token = await _launched(world)
+
+        async with world.db.session() as session:
+            stopped = await stop_turn(
+                session, turn_id=turn.id, stop_reason=TurnStopReason.CANCELLED
+            )
+            session.expunge(stopped)
+        # No agent can have run: the conversation takes a new message at once.
+        await _start_another(world, turn.conversation_id)
+        with pytest.raises(TurnNotActiveError):
+            await _check_in(world, turn.id, token)
+
+        assert stopped is not None and stopped.status == TurnStatus.FAILED
+        assert stopped.stop_reason == TurnStopReason.CANCELLED
+        assert stopped.finished_at is not None
+        # Due at once, so the loop announces the end and deletes the sandbox.
+        assert (await world.check_in_s(turn.id) or 1) <= 0
+
+    run(body)
+
+
+def test_a_check_in_needs_the_token_and_can_be_repeated(run):
+    async def body(world):
+        turn, token = await _launched(world)
+
+        with pytest.raises(InvalidTurnTokenError):
+            await _check_in(world, turn.id, "not-the-token")
+        first = await _check_in(world, turn.id, token)
+        again = await _check_in(world, turn.id, token)
+
+        assert first.status == again.status == TurnStatus.RUNNING
+        # A repeat changes nothing, so it can't push the deadline out.
+        assert again.deadline_at == first.deadline_at
+
+    run(body)
+
+
+def test_a_runner_can_only_save_once_it_has_checked_in(run):
+    async def body(world):
+        turn, token = await _launched(world)
+
+        async with world.db.session() as session:
+            with pytest.raises(TurnNotActiveError):
+                await complete_turn(
+                    session, turn_id=turn.id, token=token, status=TurnStatus.COMPLETED
+                )
 
     run(body)
 

@@ -3,9 +3,9 @@
 Every call carries the proxy's ``X-Sandbox-Auth`` header (checked for the whole
 router) and the turn token as ``Authorization: Bearer``. Statuses follow the
 runner contract in ``agent_protocol.routes``: 401/403 mean a bug in auth, 409
-means the turn is no longer running (stopping, or finished) and the runner must
-stop. A session mismatch is a 422: the turn is still running, so the runner must
-report it, not just stop.
+means the turn is no longer running (stopping, or finished; or, on the check-in,
+stopped before it started) and the runner must stop. A session mismatch is a 422:
+the turn is still running, so the runner must report it, not just stop.
 """
 
 import json
@@ -23,6 +23,7 @@ from agent_protocol import (
     TURN_ENTRIES,
     TURN_EVENTS,
     TURN_HEARTBEAT,
+    TURN_START,
     EntryAck,
     EntryBatch,
     EventBatch,
@@ -34,17 +35,19 @@ from core.conversations import (
     SessionMismatchError,
     TurnNotActiveError,
     announce_turn_end,
+    announce_turn_running,
     announce_turn_stopping,
     authorize_turn_events,
     complete_turn,
     ingest_entries,
     load_entries,
+    set_turn_running,
 )
 from core.infra.database.tables import TurnStatus, TurnStopReason
 from core.streams import publish_events, record_heartbeat
 
 from api.auth.sandbox import TurnToken, require_sandbox_auth
-from api.dependencies import AzureDep, DbDep, RedisDep, SessionDep
+from api.dependencies import AzureDep, DbDep, LauncherDep, RedisDep, SessionDep
 
 router = APIRouter(
     tags=["internal"],
@@ -67,6 +70,33 @@ def _http(exc: Exception) -> HTTPException:
 async def _ndjson(entries: AsyncIterator[dict[str, Any]]) -> AsyncIterator[str]:
     async for entry in entries:
         yield json.dumps(entry, separators=(",", ":")) + "\n"
+
+
+@router.post(TURN_START, status_code=status.HTTP_204_NO_CONTENT)
+async def check_in_turn(
+    turn_id: uuid.UUID,
+    token: TurnToken,
+    session: SessionDep,
+    redis: RedisDep,
+    launcher: LauncherDep,
+) -> None:
+    """Let the runner start the agent; it checks in before the agent does anything.
+
+    The turn becomes running and its live stream opens. A 409 means it was
+    stopped first: the runner must exit without starting the agent. The turn's
+    deadline comes from the API's own time limit, never from the runner.
+    """
+    config = launcher.config
+    if config is None:
+        # Nothing launches turns without it; a runner calling here is a leftover.
+        raise HTTPException(status.HTTP_409_CONFLICT, "Turns can't run here.")
+    try:
+        turn = await set_turn_running(
+            session, turn_id=turn_id, token=token, timeout_s=config.timeout_s
+        )
+    except (InvalidTurnTokenError, TurnNotActiveError) as exc:
+        raise _http(exc) from exc
+    await announce_turn_running(redis, turn)
 
 
 @router.get(SESSION_ENTRIES)

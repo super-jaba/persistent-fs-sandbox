@@ -82,6 +82,22 @@ async def announce_turn_stopping(redis: Redis, turn_id: uuid.UUID) -> None:
         logger.exception("Couldn't publish that turn %s is stopping", turn_id)
 
 
+async def announce_turn_stopped(redis: Redis, turn: Turn) -> None:
+    """Announce what ``stop_turn`` did: the end of a turn it failed outright (one
+    that was still ``starting``), or that a running one is stopping.
+
+    Never raises, like the announcements it makes.
+
+    Args:
+        redis: Redis client.
+        turn: The turn, as ``stop_turn`` returned it.
+    """
+    if turn.status == TurnStatus.FAILED:
+        await announce_turn_end(redis, turn.id, turn.status)
+    else:
+        await announce_turn_stopping(redis, turn.id)
+
+
 async def runner_responsive(redis: Redis, turn_id: uuid.UUID) -> bool:
     """Tell whether a turn's runner has been heard from lately, for the UI.
 

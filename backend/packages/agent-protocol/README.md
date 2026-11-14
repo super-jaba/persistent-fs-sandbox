@@ -5,6 +5,7 @@ Pydantic models for the HTTP contract between the API (`apps/api` + `core`) and 
 | Model | Where | Direction |
 | --- | --- | --- |
 | `TurnSpec` | `turn.json` on the sandbox's local disk | API → runner |
+| — | `POST /internal/turns/{turn_id}/start`, no body (check in before the agent does anything; 409 means the turn was stopped first) | runner → API |
 | `EntryBatch` → `EntryAck` | `POST /internal/turns/{turn_id}/entries` (save points) | runner → API |
 | `TurnResult` | `POST /internal/turns/{turn_id}/complete` | runner → API |
 | `EventBatch` | `POST /internal/turns/{turn_id}/events` (live stream; also the SSE payload) | runner → API → browser |
