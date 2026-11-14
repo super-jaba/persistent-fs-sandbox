@@ -76,8 +76,6 @@ class Turn(IdMixin, TimestampedMixin, Base):
         started_at: When the turn was created.
         finished_at: When it ended as ``completed`` or ``failed``; None while it
             is ``stopping``.
-        last_seen_at: When the runner last saved transcript entries; set when it
-            checks in, so it is never None for a running turn.
         check_at: When the recovery loop next looks at the turn; None once nothing
             is pending (the turn has finished and its sandbox is gone). Every
             status change sets it in the same transaction.
@@ -134,7 +132,6 @@ class Turn(IdMixin, TimestampedMixin, Base):
         DateTime(timezone=True), server_default=func.now()
     )
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     check_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     deadline_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     stop_reason: Mapped[str | None] = mapped_column(Text)

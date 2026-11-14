@@ -47,7 +47,14 @@ from core.infra.database.tables import TurnStatus, TurnStopReason
 from core.streams import publish_events, record_heartbeat
 
 from api.auth.sandbox import TurnToken, require_sandbox_auth
-from api.dependencies import AzureDep, DbDep, LaunchConfigDep, RedisDep, SessionDep
+from api.dependencies import (
+    AzureDep,
+    DbDep,
+    LaunchConfigDep,
+    RedisDep,
+    SessionDep,
+    ShortSessionDep,
+)
 
 router = APIRouter(
     tags=["internal"],
@@ -100,17 +107,21 @@ async def check_in_turn(
 
 @router.get(SESSION_ENTRIES)
 async def load_session_entries(
-    session_id: str, token: TurnToken, session: SessionDep, azure: AzureDep
+    session_id: str,
+    token: TurnToken,
+    session: ShortSessionDep,
+    db: DbDep,
+    azure: AzureDep,
 ) -> StreamingResponse:
     """Stream a session's saved transcript for the SDK's resume, one entry per line."""
     try:
         entries = await load_entries(
-            session, azure.transcripts, session_id=session_id, token=token
+            session, db, azure.transcripts, session_id=session_id, token=token
         )
     except (InvalidSessionIdError, InvalidTurnTokenError) as exc:
         raise _http(exc) from exc
-    # The request's session stays open until the body is sent: request-scoped
-    # dependencies exit after the response.
+    # The checks' session closes before the body is sent; the entries are read a
+    # page at a time, so no connection waits on the runner reading them.
     return StreamingResponse(_ndjson(entries), media_type=NDJSON_MEDIA_TYPE)
 
 

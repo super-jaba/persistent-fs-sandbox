@@ -37,9 +37,8 @@ def build_hooks(
       included) goes with it.
     - ``PostToolUse``, ``PostToolUseFailure`` and ``Stop``: ship what is there.
       The CLI writes a tool's result only after these hooks return, so they
-      can't save their own result; they save the step before and keep the
-      turn's ``last_seen_at`` fresh. The final flush after the result message
-      saves the rest.
+      can't save their own result; they save the step before. The final flush
+      after the result message saves the rest.
 
     If a save fails, the error is recorded in ``state`` and the hook tells the
     CLI to stop (and, before a tool, denies it). Every later hook does the same.

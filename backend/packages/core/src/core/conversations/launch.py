@@ -165,7 +165,7 @@ async def launch_turn(
             stopped = await stop_turn(
                 session, turn_id=turn_id, stop_reason=TurnStopReason.ERROR
             )
-            # In the session: closing it expires the turn.
+            # stop_turn loaded the turn before committing: reading it does no IO.
             if stopped:
                 await announce_turn_stopped(redis, stopped)
         return None

@@ -1,4 +1,10 @@
+import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+
 import pytest
+from sqlalchemy import event
 
 from core.conversations import (
     InvalidTurnTokenError,
@@ -6,18 +12,22 @@ from core.conversations import (
     TurnNotActiveError,
     complete_turn,
     finish_stopped_turn,
+    ingest_entries,
     list_messages,
+    load_entries,
     set_turn_launched,
     set_turn_running,
     start_turn,
     stop_turn,
 )
 from core.conversations.actions import (
+    _LOAD_BATCH_SIZE,
     CHECK_IN_S,
     FIRST_CHECK_S,
     HARD_GRACE_S,
     LAUNCH_BUDGET_S,
 )
+from core.conversations.entries import INLINE_PAYLOAD_LIMIT
 from core.infra.database.tables import (
     Conversation,
     EntryKind,
@@ -25,6 +35,48 @@ from core.infra.database.tables import (
     TurnStatus,
     TurnStopReason,
 )
+
+
+@dataclass
+class _DbCalls:
+    """What a block did with the database."""
+
+    checkouts: int = 0
+    statements: list[str] = field(default_factory=list)
+
+
+@contextmanager
+def _db_calls(world) -> Iterator[_DbCalls]:
+    """Count the pool checkouts and statements made inside the block."""
+    engine = world.db.engine.sync_engine
+    calls = _DbCalls()
+
+    def on_checkout(*_):
+        calls.checkouts += 1
+
+    def on_execute(conn, cursor, statement, *_):
+        calls.statements.append(statement)
+
+    event.listen(engine, "checkout", on_checkout)
+    event.listen(engine, "before_cursor_execute", on_execute)
+    try:
+        yield calls
+    finally:
+        event.remove(engine, "checkout", on_checkout)
+        event.remove(engine, "before_cursor_execute", on_execute)
+
+
+class _Payloads:
+    """Stands in for ``TranscriptBlobStore``."""
+
+    def __init__(self) -> None:
+        self.blobs: dict[str, bytes] = {}
+
+    async def put(self, path: str, data: bytes) -> None:
+        self.blobs[path] = data
+
+    async def get(self, path: str) -> bytes:
+        return self.blobs[path]
 
 
 async def _started(world):
@@ -102,10 +154,10 @@ def test_transitions_schedule_the_recovery_loop(run):
         assert launched.check_at == launched.deadline_at
         assert check_in_window == pytest.approx(CHECK_IN_S, abs=2)
         assert running.status == TurnStatus.RUNNING
-        assert (running.check_at - running.last_seen_at).total_seconds() == (
+        assert (running.check_at - running.updated_at).total_seconds() == (
             pytest.approx(FIRST_CHECK_S, abs=1)
         )
-        assert (running.deadline_at - running.last_seen_at).total_seconds() == (
+        assert (running.deadline_at - running.updated_at).total_seconds() == (
             pytest.approx(1800 + HARD_GRACE_S, abs=1)
         )
 
@@ -295,5 +347,99 @@ def test_messages_carry_their_turns_status(run):
             )
 
         assert [message.turn_status for message in messages] == [TurnStatus.FAILED]
+
+    run(body)
+
+
+def test_turn_changes_check_out_one_connection(run):
+    async def body(world):
+        turn, token = await _launched(world)
+
+        with _db_calls(world) as check_in:
+            await _check_in(world, turn.id, token)
+        with _db_calls(world) as complete:
+            async with world.db.session() as session:
+                await complete_turn(
+                    session, turn_id=turn.id, token=token, status=TurnStatus.FAILED
+                )
+        with _db_calls(world) as finish:
+            async with world.db.session() as session:
+                await finish_stopped_turn(session, turn_id=turn.id)
+        other, _ = await _running(world)
+        with _db_calls(world) as stop:
+            async with world.db.session() as session:
+                stopped = await stop_turn(
+                    session, turn_id=other.id, stop_reason=TurnStopReason.CANCELLED
+                )
+
+        # The server-set times are loaded before the commit, not after it.
+        assert [check_in.checkouts, complete.checkouts, finish.checkouts] == [1, 1, 1]
+        assert stop.checkouts == 1
+        assert stopped is not None and stopped.updated_at is not None
+
+    run(body)
+
+
+def test_saving_entries_doesnt_write_the_turn(run):
+    async def body(world):
+        turn, token = await _running(world)
+        entries = [{"uuid": str(uuid.uuid4()), "type": "user"} for _ in range(3)]
+
+        with _db_calls(world) as calls:
+            async with world.db.session() as session:
+                stored = await ingest_entries(
+                    session,
+                    _Payloads(),
+                    turn_id=turn.id,
+                    token=token,
+                    session_id=str(uuid.uuid4()),
+                    entries=entries,
+                )
+
+        assert stored == 3
+        assert calls.checkouts == 1
+        assert not [s for s in calls.statements if s.startswith("UPDATE turns")]
+
+    run(body)
+
+
+def test_a_resumed_session_streams_every_entry_in_order(run):
+    async def body(world):
+        turn, token = await _running(world)
+        session_id = str(uuid.uuid4())
+        payloads = _Payloads()
+        large = "x" * (INLINE_PAYLOAD_LIMIT + 1)
+        # A whole number of pages, so the last page read is empty.
+        entries = [
+            {
+                "uuid": str(uuid.uuid4()),
+                "type": "user",
+                "n": n,
+                **({"message": {"content": large}} if n % 70 == 0 else {}),
+            }
+            for n in range(2 * _LOAD_BATCH_SIZE)
+        ]
+        async with world.db.session() as session:
+            await ingest_entries(
+                session,
+                payloads,
+                turn_id=turn.id,
+                token=token,
+                session_id=session_id,
+                entries=entries,
+            )
+
+        async with world.db.session() as session:
+            stream = await load_entries(
+                session, world.db, payloads, session_id=session_id, token=token
+            )
+        # The checks' session is closed: each page opens one of its own.
+        with _db_calls(world) as calls:
+            loaded = [entry async for entry in stream]
+
+        assert payloads.blobs
+        assert [entry["n"] for entry in loaded] == list(range(2 * _LOAD_BATCH_SIZE))
+        assert loaded == entries
+        assert calls.checkouts == 3
 
     run(body)
