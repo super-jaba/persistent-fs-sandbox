@@ -19,9 +19,9 @@ from core.infra.database.tables import (
 from core.infra.sandboxes import build_egress_policy
 from core.workspaces import ensure_workspace_storage
 
-from .actions import set_turn_running, stop_turn
+from .actions import set_turn_launched, stop_turn
 from .errors import TurnLaunchError, TurnNotActiveError
-from .live import announce_turn_running, announce_turn_stopping
+from .live import announce_turn_stopped
 
 logger = logging.getLogger(__name__)
 
@@ -69,15 +69,16 @@ async def launch_turn(
        is gone: two sandboxes mounting one blob volume could corrupt files.
     3. Creates the sandbox: the workspace volume at ``/workspace``, the turn
        egress policy, labels ``{workspace, turn}``.
-    4. Moves the turn to ``running``, which issues the runner's token; caches the
-       token for the live events route and publishes ``turn_status: running``.
+    4. Issues the runner's token (``set_turn_launched``). The turn stays
+       ``starting``: the runner checks in before the agent does anything, and
+       only that makes the turn ``running`` (``set_turn_running``).
     5. Writes ``turn.json`` to the sandbox's local disk (not the volume) and starts
        the runner detached, as the ``agent`` user.
 
-    Any failure stops the turn (``error``) and publishes that; the recovery loop
-    then deletes its sandbox and fails it. The reason goes to the log only. If the
-    turn was stopped meanwhile, the sandbox just created is deleted here, since the
-    recovery loop may have finished the turn before it existed. Opens its own
+    Any failure fails the turn (``error``; no agent has run) and publishes that;
+    the recovery loop then deletes its sandbox. The reason goes to the log only. If
+    the turn was stopped meanwhile, the sandbox just created is deleted here, since
+    the recovery loop may have finished the turn before it existed. Opens its own
     sessions, since it commits between Azure calls; run it as a background task
     after ``start_turn`` commits.
 
@@ -89,8 +90,8 @@ async def launch_turn(
         config: How turns are run.
 
     Returns:
-        The running turn, or None if it wasn't launched: it wasn't ``starting``
-        any more, or the launch failed.
+        The launched turn, still ``starting``, or None if it wasn't launched: it
+        wasn't ``starting`` any more, or the launch failed.
     """
     async with db.session() as session:
         turn = await session.get(Turn, turn_id)
@@ -106,10 +107,10 @@ async def launch_turn(
             )
         except Exception:
             logger.exception("Couldn't prepare the workspace of turn %s", turn_id)
-            if await stop_turn(
+            if stopped := await stop_turn(
                 session, turn_id=turn_id, stop_reason=TurnStopReason.ERROR
             ):
-                await announce_turn_stopping(redis, turn_id)
+                await announce_turn_stopped(redis, stopped)
             return None
         volume, workspace_labels = workspace.storage_name, workspace.sandbox_labels
 
@@ -126,13 +127,9 @@ async def launch_turn(
         )
         sandbox_id = ref.id
         async with db.session() as session:
-            turn, token = await set_turn_running(
-                session,
-                turn_id=turn_id,
-                sandbox_id=ref.id,
-                timeout_s=config.timeout_s,
+            turn, token = await set_turn_launched(
+                session, turn_id=turn_id, sandbox_id=ref.id
             )
-        await announce_turn_running(redis, turn)
         spec = TurnSpec(
             turn_id=turn_id,
             conversation_id=turn.conversation_id,
@@ -166,8 +163,9 @@ async def launch_turn(
             stopped = await stop_turn(
                 session, turn_id=turn_id, stop_reason=TurnStopReason.ERROR
             )
-        if stopped:
-            await announce_turn_stopping(redis, turn_id)
+            # In the session: closing it expires the turn.
+            if stopped:
+                await announce_turn_stopped(redis, stopped)
         return None
     logger.info(
         "Turn %s runs in sandbox %s (runner pid %s)",

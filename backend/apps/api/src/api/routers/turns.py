@@ -11,7 +11,7 @@ from redis.asyncio import Redis
 
 from core.conversations import (
     TurnNotFoundError,
-    announce_turn_stopping,
+    announce_turn_stopped,
     get_turn,
     runner_responsive,
     stop_turn,
@@ -74,9 +74,11 @@ class TurnResponse(BaseModel):
     )
     status: Literal["starting", "running", "stopping", "completed", "failed"] = Field(
         description="`starting` until the agent has been set up, `running` while "
-        "it works, then `completed`. A turn that fails or is stopped is "
-        "`stopping` until the agent's work has fully stopped, then `failed`. A "
-        "conversation has at most one `starting`, `running` or `stopping` turn.",
+        "it works, then `completed`. A turn that fails or is stopped while "
+        "`running` is `stopping` until the agent's work has fully stopped, then "
+        "`failed`; one stopped while `starting` is `failed` at once, since the "
+        "agent hadn't done anything yet. A conversation has at most one "
+        "`starting`, `running` or `stopping` turn.",
         examples=["running"],
     )
     prompt: str = Field(
@@ -146,8 +148,8 @@ async def get_turn_route(
 @router.post(
     "/{turn_id}/stop",
     summary="Stop a turn",
-    response_description="The turn, now `stopping`; or as it was, if it had "
-    "already stopped or finished.",
+    response_description="The turn, now `stopping`, or `failed` if the agent "
+    "hadn't started yet; or as it was, if it had already stopped or finished.",
     responses={
         status.HTTP_401_UNAUTHORIZED: UNAUTHORIZED_RESPONSE,
         status.HTTP_404_NOT_FOUND: _NOT_FOUND,
@@ -159,11 +161,13 @@ async def stop_turn_route(
 ) -> TurnResponse:
     """Stop a turn of one of the current user's conversations that is in progress.
 
-    The turn becomes `stopping` at once, with `stop_reason` `cancelled`, and the
-    agent stops working. It becomes `failed` once everything it started has
-    stopped, usually within a minute; only then can the conversation take a new
-    message. Stopping a turn that is already stopping or has finished changes
-    nothing.
+    The turn gets `stop_reason` `cancelled`. If the agent hadn't started
+    working yet (the turn is `starting`), the turn is `failed` at once and the
+    conversation can take a new message right away. Otherwise it becomes
+    `stopping`, the agent stops working, and it becomes `failed` once everything
+    it started has stopped, usually within a minute; only then can the
+    conversation take a new message. Stopping a turn that is already stopping or
+    has finished changes nothing.
 
     Requires an access token, sent as `Authorization: Bearer <access_token>`.
     """
@@ -175,7 +179,7 @@ async def stop_turn_route(
     except TurnNotFoundError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
     if stopped is not None:
-        await announce_turn_stopping(redis, turn.id)
+        await announce_turn_stopped(redis, stopped)
     # stop_turn refreshed the same object whether or not it changed it.
     return TurnResponse.model_validate(turn)
 

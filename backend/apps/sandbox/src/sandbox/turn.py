@@ -66,8 +66,10 @@ class ExitCode(IntEnum):
 async def run_turn(spec: TurnSpec, settings: Settings) -> ExitCode:
     """Run one turn of a conversation and report how it ended.
 
-    Resumes the conversation's session from the API (unless this is its first
-    turn), runs the agent on the prompt under ``spec.timeout_s``, saves the
+    Checks in with the API first and starts nothing unless it may: a turn stopped
+    before its runner checked in is already over, and its workspace must not be
+    touched. Then resumes the conversation's session from the API (unless this is
+    its first turn), runs the agent on the prompt under ``spec.timeout_s``, saves the
     transcript at every save point and streams live events meanwhile, then reports
     the result to the API before closing the SDK client (closing deletes the
     resumed transcript). Sends a heartbeat every ``HEARTBEAT_INTERVAL_S``
@@ -97,13 +99,22 @@ async def run_turn(spec: TurnSpec, settings: Settings) -> ExitCode:
             settings.SANDBOX_AUTH.get_secret_value() if settings.SANDBOX_AUTH else None
         ),
     ) as api:
+        try:
+            await api.start()
+        except Superseded:
+            logger.warning("Turn %s was stopped before it started", spec.turn_id)
+            return ExitCode.SUPERSEDED
+        except Exception:
+            # The API fails the turn when the check-in doesn't arrive in time.
+            logger.exception("Couldn't check in")
+            return ExitCode.UNREPORTED
         state = TurnState()
         shipper = TranscriptShipper(api)
         store = LoadOnlyStore(api) if spec.session_id is not None else None
         hooks = build_hooks(shipper, state, timeout_s=settings.HOOK_TIMEOUT_S)
         sdk = ClaudeSDKClient(_options(spec, settings, store, hooks))
-        # From before the agent starts (loading the history can take a while)
-        # until the result is reported.
+        # From the check-in, before the agent starts (loading the history can
+        # take a while), until the result is reported.
         heartbeats = asyncio.create_task(
             _heartbeat_loop(api, state, settings.HEARTBEAT_INTERVAL_S),
             name="heartbeat",

@@ -4,9 +4,10 @@ Each API replica runs ``run_recovery``. It claims turns whose ``check_at`` has
 passed (``schedule.py``) and acts on each one's current status (``check_turn``).
 A runner's heartbeat is evidence, never a verdict: a turn is failed as lost only
 when a probe of its sandbox finds the runner dead, or alive but silent for long.
-A stopping turn becomes ``failed`` only once its sandbox is confirmed gone, so
-nothing can still be changing the workspace when the conversation unlocks.
-Handling is at least once, and every step is safe to repeat.
+A conversation unlocks only once nothing can still be changing its workspace: a
+``starting`` turn has had no agent run (its runner checks in first), so it fails
+at once; a stopping turn becomes ``failed`` only once its sandbox is confirmed
+gone. Handling is at least once, and every step is safe to repeat.
 """
 
 import asyncio
@@ -24,7 +25,7 @@ from core.streams import forget_turn_auth, heartbeat_age
 
 from .actions import finish_stopped_turn, stop_turn
 from .launch import TURN_LABEL, TURNS_DIR
-from .live import announce_turn_end, announce_turn_stopping
+from .live import announce_turn_end, announce_turn_stopped
 from .schedule import (
     DueTurn,
     claim_due_turns,
@@ -124,13 +125,15 @@ async def check_turn(
       sandbox, and once it is gone take the turn off the queue.
     - ``stopping``: shut the runner out (again), delete the sandbox, and once it
       is gone make the turn ``failed``.
-    - ``starting`` past its deadline: stop it (``error``).
+    - ``starting`` past its deadline (the launch, or the runner's check-in, took
+      too long): fail it (``error``); no agent has run.
     - ``running`` past its deadline: stop it (``timeout``). With a fresh
       heartbeat: look again when it would go stale. Otherwise probe the runner:
       stop the turn (``lost``) if it is dead, or alive but silent for
       ``SILENT_ALIVE_MAX_S`` (not during the startup grace); else look again.
 
-    A stopped turn is due again at once, so the next claim handles its stopping.
+    A stopped turn is due again at once, so the next claim handles its stopping,
+    or deletes the sandbox of one that failed outright.
     Every step is safe to repeat and to run twice at once.
 
     Args:
@@ -263,8 +266,9 @@ async def _stop(
 ) -> None:
     async with db.session() as session:
         stopped = await stop_turn(session, turn_id=due.id, stop_reason=reason)
-    if stopped is not None:
-        await announce_turn_stopping(redis, due.id)
+        # In the session: closing it expires the turn.
+        if stopped is not None:
+            await announce_turn_stopped(redis, stopped)
 
 
 async def _reschedule(db: DatabaseSessionManager, due: DueTurn, delay_s: float) -> None:

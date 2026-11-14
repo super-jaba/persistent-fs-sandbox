@@ -23,12 +23,20 @@ from .mixins import IdMixin, TimestampedMixin
 class TurnStatus(StrEnum):
     """Lifecycle of a turn.
 
-    ``starting`` while its sandbox is acquired, ``running`` once the runner is
-    being started, then ``completed``. A turn that fails or is cancelled goes
-    ``stopping`` first: its runner is shut out at once, and only once its sandbox
-    is confirmed gone does the recovery loop make it ``failed``, so nothing can
-    still be changing the workspace. A conversation has at most one turn in
-    ``ACTIVE_TURN_STATUSES``, ``stopping`` included.
+    ``starting`` while its sandbox is acquired and its runner started, then
+    ``running`` once the runner checks in, which it does before the agent does
+    anything; then ``completed``. A turn is only finished once nothing can still
+    be changing the workspace:
+
+    - Stopped while ``starting``, no agent has run, so it is ``failed`` at once;
+      a runner that checks in later is turned away.
+    - A ``running`` turn that fails or is cancelled goes ``stopping`` first: its
+      runner is shut out at once, but a tool it started may still run, so only
+      once its sandbox is confirmed gone does the recovery loop make it
+      ``failed``.
+
+    A conversation has at most one turn in ``ACTIVE_TURN_STATUSES``, ``stopping``
+    included.
     """
 
     STARTING = "starting"
@@ -61,20 +69,22 @@ class Turn(IdMixin, TimestampedMixin, Base):
         status: Where the turn is in its lifecycle.
         prompt: The user's message.
         token_hash: sha256 hex of the bearer token the runner sends; the token
-            itself is never stored. None until the turn is launched, so nothing can
-            act for a ``starting`` turn; replaced on every launch.
+            itself is never stored. None until the turn is launched; replaced on
+            every launch. Before the runner checks in, the token is good for that
+            alone.
         sandbox_id: Id of the sandbox running the turn, once it has one.
         started_at: When the turn was created.
         finished_at: When it ended as ``completed`` or ``failed``; None while it
             is ``stopping``.
-        last_seen_at: When the runner last saved transcript entries; set when the
-            turn starts running, so it is never None for a running turn.
+        last_seen_at: When the runner last saved transcript entries; set when it
+            checks in, so it is never None for a running turn.
         check_at: When the recovery loop next looks at the turn; None once nothing
             is pending (the turn has finished and its sandbox is gone). Every
             status change sets it in the same transaction.
         deadline_at: When an active turn is stopped whatever else happens: the
-            launch budget while ``starting``, then the turn's time limit plus a
-            grace. None for turns created before it existed.
+            launch budget while ``starting``, the time its runner has to check in
+            once launched, then the turn's time limit plus a grace. None for
+            turns created before it existed.
         stop_reason: Why a stopping or failed turn stopped (a ``TurnStopReason``
             value).
         result_subtype: Subtype of the SDK's result message, e.g. ``"success"``.

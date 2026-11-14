@@ -83,10 +83,14 @@ turn's runner; they are left out of the OpenAPI docs. Each call needs:
 - `X-Sandbox-Auth: <API_SANDBOX_AUTH_SECRET>`. In Azure the sandbox egress proxy
   adds it from the sandbox group secret `sandbox-auth`, which must hold the same
   value; outside a sandbox the caller sends it itself. Missing or wrong → 401.
-- `Authorization: Bearer <turn token>`, the token `set_turn_running` issued for the
-  turn. Missing → 401; not the token of that turn or session → 403.
+- `Authorization: Bearer <turn token>`, the token `set_turn_launched` issued for
+  the turn. Missing → 401; not the token of that turn or session → 403.
 
-A turn that is no longer running gets 409, and the runner must stop. Entries of
+The runner first checks in (`POST /internal/turns/{id}/start`), before the agent
+does anything. That moves the turn from `starting` to `running` and opens its live
+stream; a turn stopped before then is already `failed`, so the check-in gets 409
+and the runner exits without starting the agent. Every other route needs a running
+turn. A turn that is no longer running gets 409, and the runner must stop. Entries of
 a session other than the conversation's get 422; the runner reports the turn failed. The events
 route checks the token against the hash cached in Redis at launch (the database
 only on a cache miss), then appends the batch to the turn's stream; a resent batch

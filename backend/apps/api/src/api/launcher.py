@@ -8,7 +8,7 @@ from redis.asyncio import Redis
 
 from core.conversations import (
     TurnLaunchConfig,
-    announce_turn_stopping,
+    announce_turn_stopped,
     launch_turn,
     stop_turn,
 )
@@ -65,6 +65,11 @@ class TurnLauncher:
         self._slots = asyncio.Semaphore(concurrency)
         self._tasks: set[asyncio.Task[None]] = set()
 
+    @property
+    def config(self) -> TurnLaunchConfig | None:
+        """How turns are run; None when the API has no ``INTERNAL_BASE_URL``."""
+        return self._config
+
     def launch(self, turn_id: uuid.UUID) -> None:
         """Start launching a ``starting`` turn in the background.
 
@@ -93,8 +98,9 @@ class TurnLauncher:
                     stopped = await stop_turn(
                         session, turn_id=turn_id, stop_reason=TurnStopReason.ERROR
                     )
-                if stopped:
-                    await announce_turn_stopping(self._redis, turn_id)
+                    # In the session: closing it expires the turn.
+                    if stopped:
+                        await announce_turn_stopped(self._redis, stopped)
                 return
             await launch_turn(
                 self._db,

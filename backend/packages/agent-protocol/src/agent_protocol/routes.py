@@ -18,6 +18,10 @@ A 409 on ``TURN_COMPLETE`` after an attempt that may have reached the API counts
 success: that attempt most likely finished the turn and only its response was lost.
 """
 
+# POST, no body → 204: the runner checks in, before any other call and before the
+# agent does anything. A 409 means the turn was stopped before it started: exit
+# without starting the agent. Safe to retry.
+TURN_START = "/internal/turns/{turn_id}/start"
 # GET: the session's saved entries as NDJSON (one entry per line, in seq order).
 SESSION_ENTRIES = "/internal/sessions/{session_id}/entries"
 # POST EntryBatch → EntryAck.

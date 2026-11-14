@@ -127,8 +127,34 @@ def test_a_turn_past_its_deadline_is_stopped(run):
         for due in claimed:
             await check_turn(world.db, world.infra, world.redis, due)
 
-        assert (await world.get_turn(running.id)).stop_reason == TurnStopReason.TIMEOUT
-        assert (await world.get_turn(starting.id)).stop_reason == TurnStopReason.ERROR
+        timed_out = await world.get_turn(running.id)
+        never_ran = await world.get_turn(starting.id)
+        assert (timed_out.status, timed_out.stop_reason) == (
+            TurnStatus.STOPPING,
+            TurnStopReason.TIMEOUT,
+        )
+        # No agent ran in a turn still starting: it is over at once.
+        assert (never_ran.status, never_ran.stop_reason) == (
+            TurnStatus.FAILED,
+            TurnStopReason.ERROR,
+        )
+
+    run(body)
+
+
+def test_a_runner_that_never_checks_in_has_its_turn_failed_and_sandbox_deleted(run):
+    async def body(world):
+        turn = await world.make_turn(TurnStatus.STARTING, deadline_in_s=-1)
+        sandbox_id = world.sandboxes.add(turn.id)
+
+        await _check(world)
+        failed = await world.get_turn(turn.id)
+        await _check(world)
+
+        assert failed.status == TurnStatus.FAILED
+        assert failed.finished_at is not None
+        assert world.sandboxes.deletes == [sandbox_id]
+        assert await world.stream_statuses(turn.id) == ["failed"]
 
     run(body)
 

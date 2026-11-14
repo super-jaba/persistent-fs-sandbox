@@ -6,6 +6,7 @@ from pydantic import ValidationError
 from agent_protocol import (
     TURN_ENTRIES,
     TURN_HEARTBEAT,
+    TURN_START,
     EventBatch,
     Gap,
     LivenessEvent,
@@ -53,3 +54,4 @@ def test_route_templates_format():
     assert (
         TURN_HEARTBEAT.format(turn_id=turn_id) == f"/internal/turns/{turn_id}/heartbeat"
     )
+    assert TURN_START.format(turn_id=turn_id) == f"/internal/turns/{turn_id}/start"
