@@ -10,6 +10,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.infra.azure import AzureInfra
+from core.infra.database import DatabaseSessionManager
 from core.infra.database.tables import (
     ACTIVE_TURN_STATUSES,
     FINISHED_TURN_STATUSES,
@@ -64,7 +65,7 @@ FIRST_CHECK_S = 60
 # A running turn's deadline is its time limit plus this, so the runner's own
 # timeout normally ends it first.
 HARD_GRACE_S = 120
-# Rows fetched per round trip while streaming a transcript.
+# Rows read per short session while streaming a transcript.
 _LOAD_BATCH_SIZE = 100
 
 
@@ -182,7 +183,7 @@ async def start_turn(
     )
     session.add(turn)
     try:
-        await session.commit()
+        await session.flush()
     except IntegrityError as exc:
         await session.rollback()
         if _TURN_LOCK_INDEX in str(exc.orig):
@@ -190,8 +191,9 @@ async def start_turn(
                 f"Conversation {conversation_id} already has a turn in progress."
             ) from exc
         raise
-    # Load the server-computed times, so callers don't trigger IO reading them.
+    # Load the server-computed times before committing, like _commit_turn.
     await session.refresh(turn)
+    await session.commit()
     logger.info("Started turn %s in conversation %s", turn.id, conversation_id)
     return turn
 
@@ -256,9 +258,8 @@ async def set_turn_running(
     succeeded changes nothing, so the runner can retry one whose response it
     lost.
 
-    Sets ``last_seen_at``, and the turn's deadline to ``timeout_s`` plus
-    ``HARD_GRACE_S`` from now; the recovery loop first looks at it
-    ``FIRST_CHECK_S`` from now.
+    Sets the turn's deadline to ``timeout_s`` plus ``HARD_GRACE_S`` from now; the
+    recovery loop first looks at it ``FIRST_CHECK_S`` from now.
 
     Args:
         session: Session to write with. It is committed when the turn changes.
@@ -280,12 +281,9 @@ async def set_turn_running(
     if turn.status != TurnStatus.STARTING:
         raise TurnNotActiveError(f"Turn {turn_id} was stopped before it started.")
     turn.status = TurnStatus.RUNNING
-    turn.last_seen_at = func.now()
     turn.deadline_at = func.now() + timedelta(seconds=timeout_s + HARD_GRACE_S)
     turn.check_at = func.now() + timedelta(seconds=FIRST_CHECK_S)
-    await session.commit()
-    # Load the server-set times, so callers don't trigger IO reading them.
-    await session.refresh(turn)
+    await _commit_turn(session, turn)
     logger.info("Turn %s is running", turn_id)
     return turn
 
@@ -386,8 +384,7 @@ async def ingest_entries(
     skipped, so a runner may resend freely. New ones get consecutive ``seq``
     numbers in batch order, assigned under the conversation row lock, so there
     are no gaps. Entries too large for Postgres go to ``payloads`` first. Sets the
-    conversation's ``session_id`` on the first save and ``last_seen_at`` on the
-    turn, in the same transaction.
+    conversation's ``session_id`` on the first save, in the same transaction.
 
     Args:
         session: Session to write with. It is committed on success.
@@ -450,7 +447,6 @@ async def ingest_entries(
         rows.append(row)
 
     session.add_all(rows)
-    turn.last_seen_at = func.now()
     await session.commit()
     logger.info("Turn %s: stored %d of %d entries", turn_id, len(rows), len(entries))
     return len(rows)
@@ -458,6 +454,7 @@ async def ingest_entries(
 
 async def load_entries(
     session: AsyncSession,
+    db: DatabaseSessionManager,
     payloads: TranscriptBlobStore,
     *,
     session_id: str,
@@ -465,12 +462,15 @@ async def load_entries(
 ) -> AsyncIterator[dict[str, Any]]:
     """Check a runner may resume a session, then stream its saved transcript.
 
-    Every check runs before this returns, so the caller can map errors to a
-    response before it starts streaming. Iterate the result while ``session``
-    is still open.
+    Every check runs on ``session`` before this returns, so the caller can map
+    errors to a response before it starts streaming. The result reads the entries
+    a page at a time, each in a short session of its own on ``db``, so no
+    connection is held while the runner reads them; ``session`` may be closed
+    before iterating.
 
     Args:
-        session: Session to read with. It must stay open while iterating.
+        session: Session to check with.
+        db: Database to read the entries on while iterating.
         payloads: Store holding entries too large to keep inline.
         session_id: Claude session UUID to load.
         token: The runner's turn token.
@@ -501,7 +501,7 @@ async def load_entries(
     if turn is None or not token_matches(token, turn.token_hash):
         raise InvalidTurnTokenError(f"Not allowed to load session {session_id}.")
     logger.info("Turn %s: loading session %s", turn.id, session_id)
-    return _stream_entries(session, payloads, conversation_id=turn.conversation_id)
+    return _stream_entries(db, payloads, conversation_id=turn.conversation_id)
 
 
 async def complete_turn(
@@ -571,9 +571,7 @@ async def complete_turn(
     turn.result_subtype = result_subtype
     turn.usage = usage
     turn.check_at = func.now()
-    await session.commit()
-    # Load the server-set times, so callers don't trigger IO reading them.
-    await session.refresh(turn)
+    await _commit_turn(session, turn)
     logger.info("Turn %s reported %s (stop_reason=%s)", turn_id, status, stop_reason)
     return turn
 
@@ -621,8 +619,7 @@ async def stop_turn(
         return None
     turn.stop_reason = stop_reason
     turn.check_at = func.now()
-    await session.commit()
-    await session.refresh(turn)
+    await _commit_turn(session, turn)
     logger.info("Turn %s is %s (stop_reason=%s)", turn_id, turn.status, stop_reason)
     return turn
 
@@ -651,8 +648,7 @@ async def finish_stopped_turn(
     turn.status = TurnStatus.FAILED
     turn.finished_at = func.now()
     turn.check_at = func.now()
-    await session.commit()
-    await session.refresh(turn)
+    await _commit_turn(session, turn)
     logger.info("Turn %s failed (stop_reason=%s)", turn_id, turn.stop_reason)
     return turn
 
@@ -764,6 +760,16 @@ async def _lock_turn(session: AsyncSession, *, turn_id: uuid.UUID) -> Turn:
     return turn
 
 
+async def _commit_turn(session: AsyncSession, turn: Turn) -> None:
+    # Load the server-set times before committing, in the same transaction, so
+    # callers don't trigger IO reading them: a refresh after the commit would
+    # check a connection out again and leave a transaction open until the session
+    # closes.
+    await session.flush()
+    await session.refresh(turn)
+    await session.commit()
+
+
 def _claim_session_id(conversation: Conversation, session_id: str) -> None:
     if conversation.session_id is None:
         conversation.session_id = session_id
@@ -783,20 +789,35 @@ def _parse_session_id(session_id: str) -> str:
 
 
 async def _stream_entries(
-    session: AsyncSession,
+    db: DatabaseSessionManager,
     payloads: TranscriptBlobStore,
     *,
     conversation_id: uuid.UUID,
 ) -> AsyncIterator[dict[str, Any]]:
-    rows = await session.stream_scalars(
-        select(SessionEntry)
-        .where(SessionEntry.conversation_id == conversation_id)
-        .order_by(SessionEntry.seq)
-        .execution_options(yield_per=_LOAD_BATCH_SIZE)
-    )
-    async for row in rows:
-        # A check constraint guarantees exactly one of the two is set.
-        if row.payload_ref is not None:
-            yield json.loads(await payloads.get(row.payload_ref))
-        elif row.data is not None:
-            yield row.data
+    # Entries are only ever appended, so paging by seq misses and repeats nothing.
+    after_seq = 0
+    while True:
+        async with db.session() as session:
+            rows = (
+                await session.scalars(
+                    select(SessionEntry)
+                    .where(
+                        SessionEntry.conversation_id == conversation_id,
+                        SessionEntry.seq > after_seq,
+                    )
+                    .order_by(SessionEntry.seq)
+                    .limit(_LOAD_BATCH_SIZE)
+                )
+            ).all()
+            # Read before the session closes: its rollback expires the rows.
+            page = [(row.seq, row.payload_ref, row.data) for row in rows]
+        # Yielded after the session has closed: the runner reads at its own pace.
+        for _, payload_ref, data in page:
+            # A check constraint guarantees exactly one of the two is set.
+            if payload_ref is not None:
+                yield json.loads(await payloads.get(payload_ref))
+            elif data is not None:
+                yield data
+        if len(page) < _LOAD_BATCH_SIZE:
+            return
+        after_seq = page[-1][0]

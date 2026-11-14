@@ -29,7 +29,7 @@ It never imports `core` and holds no secrets. The egress proxy adds the Anthropi
 The CLI writes its transcript asynchronously, about 0.1 s behind the hooks, and writes a tool's result only after `PostToolUse` returns. So:
 
 - `PreToolUse` on `Bash|Write|Edit|NotebookEdit` waits (up to 5 s) until the assistant message with the call is in the file, then ships everything up to it. A decision is saved before it runs, and so is every earlier tool result.
-- `PostToolUse`, `PostToolUseFailure` and `Stop` ship what is there without waiting. That is the step before; they also keep the turn's `last_seen_at` fresh.
+- `PostToolUse`, `PostToolUseFailure` and `Stop` ship what is there without waiting. That is the step before.
 - After the result message, a final flush waits for the last assistant message, then the runner reports.
 
 If a save fails, the hook denies the tool and returns `continue: false`; the CLI ends the turn and the runner reports `failed (log_unavailable)`. A 409 means the turn is no longer running: the runner stops without reporting.

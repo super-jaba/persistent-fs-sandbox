@@ -338,7 +338,7 @@ async def _stop(
 ) -> None:
     async with db.session() as session:
         stopped = await stop_turn(session, turn_id=due.id, stop_reason=reason)
-        # In the session: closing it expires the turn.
+        # stop_turn loaded the turn before committing: reading it does no IO.
         if stopped is not None:
             await announce_turn_stopped(redis, stopped)
 
