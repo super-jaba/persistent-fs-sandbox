@@ -1,3 +1,4 @@
+import asyncio
 from collections.abc import Mapping
 
 from azure.containerapps.sandbox import (
@@ -21,6 +22,9 @@ START_TIMEOUT_SECONDS = 300
 DELETE_TIMEOUT_SECONDS = 300
 # How often a create is polled: a sandbox is usually Running in about 2.5 s.
 START_POLL_SECONDS = 1
+# How often a delete is polled, as the SDK's own delete poller did; a sandbox is
+# usually gone in about 3 s.
+DELETE_POLL_SECONDS = 3
 # Sandboxes in these states are never reused.
 DEAD_STATES = frozenset({"failed", "deleting"})
 
@@ -311,37 +315,63 @@ class AzureSandboxes:
     async def delete_sandbox(self, sandbox_id: str) -> None:
         """Delete a sandbox and wait until it is gone; a missing sandbox is fine.
 
+        Safe while someone else is deleting the same sandbox: it then waits for
+        that delete to finish instead of failing.
+
         Args:
             sandbox_id: Sandbox ID.
 
         Raises:
             TimeoutError: If the sandbox still exists after the wait.
         """
-        sandbox_client = self._client.get_sandbox_client(sandbox_id)
-        try:
-            poller = await self._throttle.call(
-                lambda: sandbox_client.begin_delete(
-                    polling_timeout=DELETE_TIMEOUT_SECONDS
-                )
-            )
-        except ResourceNotFoundError:
-            return
-        await poller.result()
+        async with asyncio.timeout(DELETE_TIMEOUT_SECONDS):
+            if not await self._start_delete(sandbox_id):
+                return
+            while True:
+                await asyncio.sleep(DELETE_POLL_SECONDS)
+                state = await self._state(sandbox_id)
+                if state is None:
+                    return
+                # Not Deleting: Azure refused the delete (409) while the sandbox
+                # was busy, so ask again.
+                if state != "deleting" and not await self._start_delete(sandbox_id):
+                    return
 
     async def begin_delete_sandbox(self, sandbox_id: str) -> None:
-        """Start deleting a sandbox without waiting; a missing sandbox is fine.
+        """Start deleting a sandbox without waiting.
 
-        The delete carries on in Azure after this returns; list the sandboxes
-        later to see whether it is gone.
+        A missing sandbox is fine, and so is one someone else is already
+        deleting. The delete carries on in Azure after this returns; list the
+        sandboxes later to see whether it is gone, and call this again for any
+        that are still there and not Deleting.
 
         Args:
             sandbox_id: Sandbox ID.
         """
+        await self._start_delete(sandbox_id)
+
+    async def _start_delete(self, sandbox_id: str) -> bool:
+        """Send a delete; return False if the sandbox is already gone."""
         sandbox_client = self._client.get_sandbox_client(sandbox_id)
         try:
             await self._throttle.call(sandbox_client.delete)
         except ResourceNotFoundError:
-            return
+            return False
+        except HttpResponseError as exc:
+            # 409 while another delete of it is in progress, or while it is busy
+            # (e.g. still starting): the caller checks later whether it is gone.
+            if exc.status_code != 409:
+                raise
+        return True
+
+    async def _state(self, sandbox_id: str) -> str | None:
+        """Return a sandbox's state in lower case, or None if it is gone."""
+        sandbox_client = self._client.get_sandbox_client(sandbox_id)
+        try:
+            sandbox = await self._throttle.call(sandbox_client.get)
+        except ResourceNotFoundError:
+            return None
+        return (sandbox.state or "").lower()
 
     async def _list(self, labels: Mapping[str, str]) -> list[Sandbox]:
         async def page() -> list[Sandbox]:
