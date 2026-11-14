@@ -5,10 +5,11 @@ turns here and moves ``check_at`` on. Postgres only, and Postgres's clock only.
 """
 
 import uuid
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import timedelta
 
-from sqlalchemy import extract, func, select, update
+from sqlalchemy import ColumnElement, extract, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.infra.database.tables import (
@@ -44,7 +45,7 @@ class DueTurn:
 
 
 async def claim_due_turns(
-    session: AsyncSession, *, limit: int, claim_s: float
+    session: AsyncSession, *, limit: int, claim_s: float, launches: bool = False
 ) -> list[DueTurn]:
     """Claim turns whose ``check_at`` has passed, oldest first.
 
@@ -53,17 +54,23 @@ async def claim_due_turns(
     locked by another claimer at the same moment are skipped, so replicas never
     claim the same turn at once.
 
+    Launches are claimed apart from everything else, so slow launches can have
+    slots and a claim length of their own.
+
     Args:
         session: Session to write with. It is committed.
         limit: Most turns to claim.
         claim_s: How long the claim lasts, in seconds.
+        launches: Claim only turns waiting to be launched (``starting`` with no
+            sandbox yet). If False, claim only the other due turns.
 
     Returns:
         The claimed turns.
     """
+    awaiting = _awaiting_launch()
     due = (
         select(Turn.id)
-        .where(Turn.check_at <= func.now())
+        .where(Turn.check_at <= func.now(), awaiting if launches else ~awaiting)
         .order_by(Turn.check_at)
         .limit(limit)
         .with_for_update(skip_locked=True)
@@ -113,6 +120,28 @@ async def reschedule_turn(
     await session.commit()
 
 
+async def release_turn_claims(
+    session: AsyncSession, *, turn_ids: Sequence[uuid.UUID]
+) -> None:
+    """Make abandoned launches due again at once, instead of when their claim ends.
+
+    Only turns still waiting to be launched are touched: a turn that got its
+    sandbox meanwhile has a check-in deadline that must stand.
+
+    Args:
+        session: Session to write with. It is committed.
+        turn_ids: Ids of the turns whose launch was given up.
+    """
+    if not turn_ids:
+        return
+    await session.execute(
+        update(Turn)
+        .where(Turn.id.in_(turn_ids), _awaiting_launch())
+        .values(check_at=func.now())
+    )
+    await session.commit()
+
+
 async def clear_turn_check(session: AsyncSession, *, turn_id: uuid.UUID) -> None:
     """Take a finished turn off the recovery loop's queue: nothing is pending.
 
@@ -156,3 +185,8 @@ async def schedule_unscheduled_turns(session: AsyncSession) -> int:
     await session.commit()
     # An UPDATE's result is a CursorResult; the session's type says less.
     return result.rowcount  # pyright: ignore[reportAttributeAccessIssue]
+
+
+def _awaiting_launch() -> ColumnElement[bool]:
+    # set_turn_launched records the sandbox; until then a launch is still owed.
+    return (Turn.status == TurnStatus.STARTING) & Turn.sandbox_id.is_(None)

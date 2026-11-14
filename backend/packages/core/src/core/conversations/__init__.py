@@ -40,7 +40,7 @@ from .live import (
     runner_responsive,
 )
 from .models import Message
-from .recovery import check_turn, run_recovery
+from .recovery import check_turn, launch_due_turn, run_recovery
 from .schedule import DueTurn
 
 __all__ = [
@@ -73,6 +73,7 @@ __all__ = [
     "get_conversation",
     "get_turn",
     "ingest_entries",
+    "launch_due_turn",
     "launch_turn",
     "list_messages",
     "load_entries",

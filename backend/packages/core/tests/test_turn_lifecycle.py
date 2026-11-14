@@ -95,7 +95,8 @@ def test_transitions_schedule_the_recovery_loop(run):
         check_in_window = await world.check_in_s(started.id)
         running = await _check_in(world, started.id, token)
 
-        assert started.check_at == started.deadline_at
+        # Due at once: a recovery loop launches it.
+        assert started.check_at == started.started_at
         assert budget == pytest.approx(LAUNCH_BUDGET_S, abs=1)
         assert launched.status == TurnStatus.STARTING
         assert launched.check_at == launched.deadline_at

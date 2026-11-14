@@ -12,7 +12,6 @@ from core.infra.database import DatabaseSessionManager
 from core.infra.redis import open_redis
 from core.logs import configure_logging
 
-from .launcher import TurnLauncher
 from .routers import auth, conversations, internal, misc, turns, users, workspaces
 from .settings import Settings, get_settings
 
@@ -28,9 +27,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         The configured app with CORS set up and every router included. A database
         session manager for ``settings.DATABASE_URL`` lives on ``app.state.db``, and
         the Azure clients for ``settings.AZURE`` on ``app.state.azure``, the Redis
-        client on ``app.state.redis`` and the turn launcher on
-        ``app.state.launcher``, while the app runs; the turn recovery loop runs
-        meanwhile when ``settings.TURN_RECOVERY`` is on. Logging is
+        client on ``app.state.redis`` and how turns are run on
+        ``app.state.launch_config``, while the app runs; the turn recovery loop,
+        which also launches turns, runs meanwhile when ``settings.TURN_RECOVERY``
+        is on. Logging is
         configured from ``settings.LOG_LEVEL``. The OpenAPI schema and docs are
         served only when ``settings.DEBUG`` is true.
     """
@@ -56,16 +56,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             app.state.db = db
             app.state.azure = azure
             app.state.redis = redis
-            app.state.launcher = TurnLauncher(
-                db,
-                azure,
-                redis,
-                _launch_config(settings),
-                concurrency=settings.LAUNCH_CONCURRENCY,
-            )
+            app.state.launch_config = launch_config = _launch_config(settings)
             recovery = (
                 asyncio.create_task(
-                    run_recovery(db, azure, redis), name="turn-recovery"
+                    run_recovery(
+                        db,
+                        azure,
+                        redis,
+                        launch=launch_config,
+                        launch_concurrency=settings.LAUNCH_CONCURRENCY,
+                    ),
+                    name="turn-recovery",
                 )
                 if settings.TURN_RECOVERY
                 else None
@@ -77,7 +78,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     recovery.cancel()
                     with suppress(asyncio.CancelledError):
                         await recovery
-                await app.state.launcher.aclose()
 
     app = FastAPI(
         title="API",

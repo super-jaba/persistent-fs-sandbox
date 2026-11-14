@@ -1,7 +1,12 @@
-"""The recovery loop: ends turns their runner can't, and deletes their sandboxes.
+"""The recovery loop: launches turns, ends those their runner can't, and deletes
+their sandboxes.
 
 Each API replica runs ``run_recovery``. It claims turns whose ``check_at`` has
-passed (``schedule.py``) and acts on each one's current status (``check_turn``).
+passed (``schedule.py``): it launches a turn waiting for that
+(``launch_due_turn``), and acts on any other's current status (``check_turn``).
+A launch lost with its process is claimed again and retried, until the turn's
+launch budget runs out. The launch doorbell (``ring_launch``) wakes a loop as
+soon as a turn starts; without it, the next poll finds the turn anyway.
 A runner's heartbeat is evidence, never a verdict: a turn is failed as lost only
 when a probe of its sandbox finds the runner dead, or alive but silent for long.
 A conversation unlocks only once nothing can still be changing its workspace: a
@@ -21,15 +26,16 @@ from redis.asyncio import Redis
 from core.infra.azure import AzureInfra
 from core.infra.database import DatabaseSessionManager
 from core.infra.database.tables import TurnStatus, TurnStopReason
-from core.streams import forget_turn_auth, heartbeat_age
+from core.streams import forget_turn_auth, heartbeat_age, wait_for_launch
 
 from .actions import finish_stopped_turn, stop_turn
-from .launch import TURN_LABEL, TURNS_DIR
+from .launch import TURN_LABEL, TURNS_DIR, TurnLaunchConfig, launch_turn
 from .live import announce_turn_end, announce_turn_stopped
 from .schedule import (
     DueTurn,
     claim_due_turns,
     clear_turn_check,
+    release_turn_claims,
     reschedule_turn,
     schedule_unscheduled_turns,
 )
@@ -52,7 +58,15 @@ STARTUP_GRACE_S = 60
 # turn; the second must be well under the first.
 CLAIM_S = 120
 ITEM_TIMEOUT_S = 60
-# How often due turns are claimed, and the most claimed at once.
+# The same for a launch. Creating and deleting a sandbox may each take minutes; a
+# launch cut off by its timeout is retried until the launch budget runs out.
+CLAIM_LAUNCH_S = 300
+LAUNCH_TIMEOUT_S = 240
+# At shutdown, how long launches in hand may still finish. ACA gives a replica
+# 30 s between SIGTERM and SIGKILL.
+SHUTDOWN_WAIT_S = 20
+# How often due turns are claimed when no launch rings, and the most claimed at
+# once.
 POLL_S = 2
 CLAIM_LIMIT = 50
 # When to look again: while a sandbox is being deleted; after a probe found the
@@ -125,8 +139,9 @@ async def check_turn(
       sandbox, and once it is gone take the turn off the queue.
     - ``stopping``: shut the runner out (again), delete the sandbox, and once it
       is gone make the turn ``failed``.
-    - ``starting`` past its deadline (the launch, or the runner's check-in, took
-      too long): fail it (``error``); no agent has run.
+    - ``starting`` and launched, past its deadline (the runner didn't check in
+      in time): fail it (``error``); no agent has run. A turn waiting to be
+      launched goes to ``launch_due_turn`` instead.
     - ``running`` past its deadline: stop it (``timeout``). With a fresh
       heartbeat: look again when it would go stale. Otherwise probe the runner:
       stop the turn (``lost``) if it is dead, or alive but silent for
@@ -172,25 +187,68 @@ async def check_turn(
             await _check_running(db, infra, redis, due, in_grace=in_grace)
 
 
+async def launch_due_turn(
+    db: DatabaseSessionManager,
+    infra: AzureInfra,
+    redis: Redis,
+    due: DueTurn,
+    *,
+    launch: TurnLaunchConfig | None,
+) -> None:
+    """Launch a claimed turn that is waiting to be launched.
+
+    Past its launch budget, or without a ``launch`` config, the turn is failed
+    (``error``) instead. A launch that fails fails the turn; one cut off midway
+    (a timeout, or the process dying) leaves it waiting, to be claimed and
+    launched again: ``launch_turn`` is safe to repeat.
+
+    Args:
+        db: Database to open sessions on.
+        infra: Azure clients.
+        redis: Redis client.
+        due: The claimed turn, ``starting`` with no sandbox when claimed.
+        launch: How turns are run. None when the API has no
+            ``INTERNAL_BASE_URL``: every turn is then failed.
+    """
+    if due.past_deadline:
+        logger.warning("Turn %s wasn't launched within its budget", due.id)
+        await _stop(db, redis, due, TurnStopReason.ERROR)
+        return
+    if launch is None:
+        logger.error("Can't launch turn %s: API_INTERNAL_BASE_URL is not set", due.id)
+        await _stop(db, redis, due, TurnStopReason.ERROR)
+        return
+    await launch_turn(db, infra, redis, turn_id=due.id, config=launch)
+
+
 async def run_recovery(
     db: DatabaseSessionManager,
     infra: AzureInfra,
     redis: Redis,
     *,
+    launch: TurnLaunchConfig | None,
     concurrency: int = 20,
+    launch_concurrency: int = 20,
 ) -> None:
     """Claim due turns and handle them, until cancelled.
 
-    Every ``POLL_S`` it claims up to as many turns as it has free slots and runs
-    ``check_turn`` on each in the background, each limited to ``ITEM_TIMEOUT_S``.
-    A turn whose handling fails is looked at again ``RECHECK_S`` later; a failed
-    claim is logged and retried. Safe to run in several processes at once.
-    Cancelling it cancels the turns in hand; their claims expire after
-    ``CLAIM_S`` and another process picks them up.
+    Each pass claims turns waiting to be launched, up to its free launch slots,
+    and runs ``launch_due_turn`` on each in the background, limited to
+    ``LAUNCH_TIMEOUT_S``. Then it claims the other due turns, up to its free
+    check slots, and runs ``check_turn`` on each, limited to ``ITEM_TIMEOUT_S``.
+    Separate slots keep slow launches from holding up stops and probes. Passes
+    run every ``POLL_S``, or as soon as a launch rings. A turn whose handling
+    fails is looked at again ``RECHECK_S`` later; a failed claim is logged and
+    retried. Safe to run in several processes at once.
+
+    Cancelling it cancels the checks in hand at once, and gives the launches in
+    hand ``SHUTDOWN_WAIT_S`` to finish; the launches it then cancels are due
+    again at once, for another process to retry. Any other claim expires after
+    its length and another process picks the turn up.
 
     Example::
 
-        recovery = asyncio.create_task(run_recovery(db, azure, redis))
+        recovery = asyncio.create_task(run_recovery(db, azure, redis, launch=config))
         ...
         recovery.cancel()  # at shutdown
         with suppress(asyncio.CancelledError):
@@ -200,15 +258,28 @@ async def run_recovery(
         db: Database to open sessions on.
         infra: Azure clients.
         redis: Redis client.
-        concurrency: Most turns handled at once.
+        launch: How turns are run. None when the API has no
+            ``INTERNAL_BASE_URL``: every turn is then failed at launch.
+        concurrency: Most turns checked at once.
+        launch_concurrency: Most turns launched at once.
     """
     loop = asyncio.get_running_loop()
     grace_until = loop.time() + STARTUP_GRACE_S
-    tasks: set[asyncio.Task[None]] = set()
+    checks: set[asyncio.Task[None]] = set()
+    launches: dict[asyncio.Task[None], uuid.UUID] = {}
     try:
         await _schedule_unscheduled(db)
         while True:
-            free = min(concurrency - len(tasks), CLAIM_LIMIT)
+            free = min(launch_concurrency - len(launches), CLAIM_LIMIT)
+            if free > 0:
+                for due in await _claim(db, free, launches=True):
+                    task = asyncio.create_task(
+                        _handle_launch(db, infra, redis, due, launch=launch),
+                        name=f"launch-{due.id}",
+                    )
+                    launches[task] = due.id
+                    task.add_done_callback(launches.pop)
+            free = min(concurrency - len(checks), CLAIM_LIMIT)
             if free > 0:
                 in_grace = loop.time() < grace_until
                 for due in await _claim(db, free):
@@ -216,13 +287,14 @@ async def run_recovery(
                         _handle(db, infra, redis, due, in_grace=in_grace),
                         name=f"recover-{due.id}",
                     )
-                    tasks.add(task)
-                    task.add_done_callback(tasks.discard)
-            await asyncio.sleep(POLL_S)
+                    checks.add(task)
+                    task.add_done_callback(checks.discard)
+            await wait_for_launch(redis, POLL_S)
     finally:
-        for task in tasks:
+        for task in checks:
             task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
+        await asyncio.gather(*checks, return_exceptions=True)
+        await _abandon_launches(db, dict(launches))
 
 
 async def _check_running(
@@ -313,10 +385,57 @@ async def _handle(
             logger.exception("Couldn't reschedule turn %s", due.id)
 
 
-async def _claim(db: DatabaseSessionManager, limit: int) -> list[DueTurn]:
+async def _handle_launch(
+    db: DatabaseSessionManager,
+    infra: AzureInfra,
+    redis: Redis,
+    due: DueTurn,
+    *,
+    launch: TurnLaunchConfig | None,
+) -> None:
+    try:
+        async with asyncio.timeout(LAUNCH_TIMEOUT_S):
+            await launch_due_turn(db, infra, redis, due, launch=launch)
+    except Exception:
+        logger.exception("Couldn't launch turn %s", due.id)
+        try:
+            await _reschedule(db, due, RECHECK_S)
+        except Exception:
+            # The claim expires anyway, after CLAIM_LAUNCH_S.
+            logger.exception("Couldn't reschedule turn %s", due.id)
+
+
+async def _abandon_launches(
+    db: DatabaseSessionManager, launches: dict[asyncio.Task[None], uuid.UUID]
+) -> None:
+    if not launches:
+        return
+    _, pending = await asyncio.wait(launches, timeout=SHUTDOWN_WAIT_S)
+    for task in pending:
+        logger.warning("Cancelling the launch of turn %s at shutdown", launches[task])
+        task.cancel()
+    await asyncio.gather(*pending, return_exceptions=True)
     try:
         async with db.session() as session:
-            return await claim_due_turns(session, limit=limit, claim_s=CLAIM_S)
+            await release_turn_claims(
+                session, turn_ids=[launches[task] for task in pending]
+            )
+    except Exception:
+        # Their claims expire anyway, after CLAIM_LAUNCH_S.
+        logger.exception("Couldn't release the launches cancelled at shutdown")
+
+
+async def _claim(
+    db: DatabaseSessionManager, limit: int, *, launches: bool = False
+) -> list[DueTurn]:
+    try:
+        async with db.session() as session:
+            return await claim_due_turns(
+                session,
+                limit=limit,
+                claim_s=CLAIM_LAUNCH_S if launches else CLAIM_S,
+                launches=launches,
+            )
     except Exception:
         logger.exception("Couldn't claim due turns")
         return []

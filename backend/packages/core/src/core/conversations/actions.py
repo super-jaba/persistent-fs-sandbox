@@ -52,7 +52,8 @@ MESSAGE_KINDS = (
 )
 # Name of the partial unique index on turns that is the turn lock.
 _TURN_LOCK_INDEX = "uq_turns_one_active_per_conversation"
-# A starting turn's deadline: the launch has this long to get the runner going.
+# A starting turn's deadline: launches, retried while it lasts, have this long to
+# get the runner going.
 LAUNCH_BUDGET_S = 600
 # Once launched, the runner has this long to check in; it does so within seconds
 # of starting, before anything slow such as loading the history.
@@ -143,8 +144,10 @@ async def start_turn(
 
     The turn lock (a partial unique index) admits one active turn per
     conversation, so concurrent calls can't both succeed. The turn has no runner
-    token yet; ``set_turn_launched`` issues one when it is launched. It must be
-    launched within ``LAUNCH_BUDGET_S``, or the recovery loop fails it.
+    token yet; ``set_turn_launched`` issues one when it is launched. The turn is
+    due at once: a recovery loop claims it and launches it (``ring_launch`` wakes
+    one sooner). It must be launched within ``LAUNCH_BUDGET_S``, or the recovery
+    loop fails it.
 
     Args:
         session: Session to write with. It is committed on success.
@@ -171,12 +174,11 @@ async def start_turn(
         session, conversation_id=conversation_id, user_id=user_id
     )
 
-    budget = func.now() + timedelta(seconds=LAUNCH_BUDGET_S)
     turn = Turn(
         conversation_id=conversation.id,
         prompt=prompt,
-        deadline_at=budget,
-        check_at=budget,
+        deadline_at=func.now() + timedelta(seconds=LAUNCH_BUDGET_S),
+        check_at=func.now(),
     )
     session.add(turn)
     try:

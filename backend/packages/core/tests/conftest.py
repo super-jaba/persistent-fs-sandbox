@@ -32,6 +32,7 @@ from core.infra.database.tables import (
     Workspace,
 )
 from core.infra.sandboxes.models import ExecResult, SandboxRef
+from core.streams.launches import LAUNCH_KEY
 
 DATABASE_URL = os.environ.get(
     "CORE_TEST_DATABASE_URL", "postgresql+asyncpg://app:app@localhost:5432/app"
@@ -275,7 +276,10 @@ def _s(seconds: float) -> timedelta:
 def run(
     database_url: str, redis_url: str
 ) -> Callable[[Callable[[World], Awaitable[None]]], None]:
-    """Run an async test body against an emptied database and Redis."""
+    """Run an async test body against an emptied database and Redis.
+
+    The launch doorbell is emptied before and after it.
+    """
 
     def runner(body: Callable[[World], Awaitable[None]]) -> None:
         async def main() -> None:
@@ -284,10 +288,12 @@ def run(
                     await session.execute(text("TRUNCATE users CASCADE"))
                     await session.commit()
                 redis = Redis.from_url(redis_url, decode_responses=True)
+                await redis.delete(LAUNCH_KEY)
                 world = World(db=db, redis=redis)
                 try:
                     await body(world)
                 finally:
+                    await redis.delete(LAUNCH_KEY)
                     for turn_id in world.turn_ids:
                         await redis.delete(
                             *(
