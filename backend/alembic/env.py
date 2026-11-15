@@ -65,9 +65,10 @@ def do_run_migrations(connection: Connection) -> None:
 
     with context.begin_transaction():
         # The server-wide statement_timeout guards the app; a migration may
-        # legitimately take longer (an index, a backfill). SET LOCAL lasts for the
-        # migrations' transaction; this connection is direct, never via PgBouncer.
-        connection.exec_driver_sql("SET LOCAL statement_timeout = 0")
+        # legitimately take longer (an index, a backfill). Set for the session, so
+        # it also holds in autocommit blocks (CREATE INDEX CONCURRENTLY); the
+        # connection is direct, never via PgBouncer, and NullPool discards it after.
+        connection.exec_driver_sql("SET statement_timeout = 0")
         context.run_migrations()
 
 
