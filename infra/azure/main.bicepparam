@@ -55,12 +55,15 @@ param redisDataPrincipalIds = []
 // PgBouncer is off: at 3 replicas there is nothing to share, and transaction
 // pooling costs a prepare round trip per query. Turn it on (GP or higher) when
 // replicas × 30 nears the server's limit. Same major version as infra/local.
+// maxConnections is D2ds_v5's default; scaling from B1ms kept B1ms's 50, so it is
+// pinned here. Change it with the SKU.
 param postgresSettings = {
   sku: 'Standard_D2ds_v5'
   tier: 'GeneralPurpose'
   version: '18'
   storageSizeGB: 32
   pgbouncer: false
+  maxConnections: 859
 }
 
 // API env vars read from Key Vault; `make api-secrets` creates missing secrets.

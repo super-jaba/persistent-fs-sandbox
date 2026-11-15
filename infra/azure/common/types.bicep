@@ -45,6 +45,11 @@ type postgresServerSettings = {
 
   @description('Run built-in PgBouncer (port 6432) and connect the API through it. Ignored on Burstable, which has none.')
   pgbouncer: bool
+
+  @minValue(25)
+  @maxValue(5000)
+  @description('Server max_connections. Set explicitly: a SKU change keeps the old value instead of the new SKU\'s default. Takes effect on a server restart.')
+  maxConnections: int
 }
 
 @export()
