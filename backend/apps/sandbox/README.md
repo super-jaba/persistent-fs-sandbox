@@ -96,7 +96,7 @@ The image sets the CLI environment (`ANTHROPIC_API_KEY=placeholder`, telemetry a
 
 ## Tools
 
-`Task`/`Agent` (subagent transcripts aren't shipped), `WebSearch` (runs on Anthropic's side, bypassing egress) and `WebFetch` are disallowed. Background Bash is denied. MCP servers are off, including a logged-in account's claude.ai connectors. Everything the agent's scripts use is in the image (pandas, openpyxl, python-docx, pdfplumber, pymupdf, poppler-utils); there is no pip at runtime. LibreOffice isn't installed, so DOCX can't be rendered to PDF or images.
+`Task`/`Agent` (subagent transcripts aren't shipped), `WebSearch` (runs on Anthropic's side, bypassing egress) and `WebFetch` are disallowed. Background Bash is denied. Thinking is off: live events don't carry it, so the UI would show nothing while the model thinks. MCP servers are off, including a logged-in account's claude.ai connectors. Everything the agent's scripts use is in the image (pandas, openpyxl, python-docx, pdfplumber, pymupdf, poppler-utils); there is no pip at runtime. LibreOffice isn't installed, so DOCX can't be rendered to PDF or images.
 
 ## Running locally
 

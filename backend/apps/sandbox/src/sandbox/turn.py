@@ -235,6 +235,9 @@ def _options(
         strict_mcp_config=True,
         env=_CLI_ENV,
         hooks=hooks,
+        # LiveEvents doesn't stream thinking, so the UI would sit silent through it,
+        # often for several seconds before the first token.
+        thinking={"type": "disabled"},
         # Stream events (text, tool input as it is written) for LiveEvents.
         include_partial_messages=True,
         # Only resumed turns use the store; the SDK then rebuilds the transcript
