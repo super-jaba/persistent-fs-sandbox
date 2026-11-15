@@ -1,8 +1,8 @@
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Self
+from typing import Any
 
-from pydantic import Field, HttpUrl, SecretStr, field_validator, model_validator
+from pydantic import Field, HttpUrl, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from core.infra.azure import AzureConfig
@@ -33,8 +33,7 @@ class Settings(BaseSettings):
         DATABASE_ENTRA_AUTH: Sign in to the database with Microsoft Entra tokens
             instead of the URL's password (Azure Database for PostgreSQL). The URL's
             user is then the Entra principal's name, e.g. the managed identity's.
-        DATABASE_POOL_SIZE: Database connections this process keeps open. At least
-            ``LAUNCH_CONCURRENCY``, so launches can't take every connection.
+        DATABASE_POOL_SIZE: Database connections this process keeps open.
         DATABASE_MAX_OVERFLOW: Extra connections opened under load, beyond
             ``DATABASE_POOL_SIZE``, and closed again when returned.
         DATABASE_POOL_TIMEOUT_S: How long a request waits for a free connection
@@ -109,17 +108,6 @@ class Settings(BaseSettings):
             if value in _LOGGING_DISABLED:
                 return None
         return value
-
-    @model_validator(mode="after")
-    def _launches_fit_the_pool(self) -> Self:
-        # A launch holds a connection while it prepares the workspace; requests
-        # from running turns must still find one.
-        if self.LAUNCH_CONCURRENCY > self.DATABASE_POOL_SIZE:
-            raise ValueError(
-                "LAUNCH_CONCURRENCY must not exceed DATABASE_POOL_SIZE "
-                f"({self.LAUNCH_CONCURRENCY} > {self.DATABASE_POOL_SIZE})"
-            )
-        return self
 
 
 @lru_cache

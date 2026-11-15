@@ -109,10 +109,10 @@ the Redis time of the beat (`turn:{id}:hb`); it never writes to Postgres either.
 
 `Dockerfile` (build context `backend/`) builds the image Azure runs, for both the
 API and the migration job (`alembic upgrade head`). In Azure the API signs in to
-Postgres with Entra tokens (`API_DATABASE_ENTRA_AUTH=true`), through the server's
-built-in PgBouncer in transaction mode (`API_DATABASE_PGBOUNCER=true`, port 6432).
-Each process keeps its own pool (`API_DATABASE_POOL_SIZE` 20 plus
-`API_DATABASE_MAX_OVERFLOW` 10; a request waits `API_DATABASE_POOL_TIMEOUT_S` 10 s
-for a connection); the pool must be at least `API_LAUNCH_CONCURRENCY`. It reads
+Postgres with Entra tokens (`API_DATABASE_ENTRA_AUTH=true`). Each process keeps its
+own pool (`API_DATABASE_POOL_SIZE` 20 plus `API_DATABASE_MAX_OVERFLOW` 10; a request
+waits `API_DATABASE_POOL_TIMEOUT_S` 10 s for a connection). Behind PgBouncer in
+transaction mode (off for now; see `infra/azure/README.md`), set
+`API_DATABASE_PGBOUNCER=true`. It reads
 `API_JWT_SECRET` and `API_SANDBOX_AUTH_SECRET` from Key Vault. Build, migrate and deploy with the `make api-*`
 targets; see "Deploying the API" in `infra/azure/README.md`.
