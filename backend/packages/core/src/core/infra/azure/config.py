@@ -26,6 +26,11 @@ class AzureConfig(BaseModel):
         SANDBOX_DISK_IMAGE_ID: Id of the disk image turn sandboxes boot from
             (``make sandbox-disk-image`` prints it). Empty or None falls back to
             ``SANDBOX_DISK``, which has no turn runner.
+        SANDBOX_CPU: CPU per turn sandbox, in millicores (``"1000m"`` is one core).
+            The default is the XL tier; a smaller one fits more sandboxes in the
+            group's core quota, e.g. for a load test.
+        SANDBOX_MEMORY: Memory per turn sandbox, e.g. ``"2048Mi"``. Keep it on the
+            same tier as ``SANDBOX_CPU``.
     """
 
     SUBSCRIPTION_ID: str
@@ -38,3 +43,5 @@ class AzureConfig(BaseModel):
     SANDBOX_VOLUME_IDENTITY_ID: str
     SANDBOX_DISK: str = "ubuntu"
     SANDBOX_DISK_IMAGE_ID: str | None = None
+    SANDBOX_CPU: str = "4000m"
+    SANDBOX_MEMORY: str = "8192Mi"
