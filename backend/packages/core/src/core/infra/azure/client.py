@@ -77,6 +77,8 @@ async def open_azure_infra(config: AzureConfig) -> AsyncGenerator[AzureInfra]:
                     disk=config.SANDBOX_DISK,
                     # Bicep passes "" when no disk image is deployed yet.
                     disk_image_id=config.SANDBOX_DISK_IMAGE_ID or None,
+                    cpu=config.SANDBOX_CPU,
+                    memory=config.SANDBOX_MEMORY,
                 ),
                 volume_identity_id=config.SANDBOX_VOLUME_IDENTITY_ID,
             ),
