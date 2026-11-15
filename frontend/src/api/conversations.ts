@@ -13,6 +13,11 @@ export function getConversation(id: string, signal?: AbortSignal): Promise<Conve
   return request(`/conversations/${encodeURIComponent(id)}`, { signal })
 }
 
+/** Hint that a message is coming, so its turn starts sooner. */
+export function prewarmConversation(id: string): Promise<void> {
+  return request(`/conversations/${encodeURIComponent(id)}/prewarm`, { method: 'POST' })
+}
+
 /** One page of history after `afterSeq`, oldest first. */
 export function listMessages(id: string, afterSeq = 0, signal?: AbortSignal): Promise<Message[]> {
   return request(`/conversations/${encodeURIComponent(id)}/messages`, {

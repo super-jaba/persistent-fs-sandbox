@@ -68,6 +68,17 @@ unconfigured). Core actions log writes at INFO and reads at DEBUG.
   `API_TURN_MAX_TURNS` (100); `API_LAUNCH_CONCURRENCY` (20) caps the launches the
   recovery loop runs at once per process. A process with `API_TURN_RECOVERY=false`
   launches nothing, so some replica must run the loop.
+- `POST /conversations/{id}/prewarm` (the UI calls it while the user types) queues
+  a `sandbox_prewarms` row. The recovery loop drives it in the launch slots left
+  over: it starts creating the sandbox, labelled with a turn id the row reserves.
+  `start_turn` adopts a prewarm that is still `creating`, or `ready` and not past
+  `expires_at`, and creates the turn with that id, so the launch finds the sandbox
+  and skips the create. `expires_at` is 5 min after the request, or earlier if
+  the sandbox's remaining lifetime (`API_SANDBOX_LIFETIME_S`, 3600, the group's
+  `defaultTimeoutSeconds`) would no longer fit `API_TURN_TIMEOUT_S` plus a grace.
+  A prewarm never touches a sandbox it didn't create: if the conversation has an
+  active turn, or the workspace already has a sandbox, it just fails. One nobody
+  adopts in time has its own sandbox deleted.
 - `GET /turns/{id}/events` streams a turn's live events as SSE (Bearer auth, so
   browsers use a streaming `fetch`). One message per batch: `id:` is the Redis
   stream id, `data:` is `{"events": [...]}` (`agent_protocol` events). The API

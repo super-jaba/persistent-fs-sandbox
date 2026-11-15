@@ -14,12 +14,13 @@ from core.conversations import (
     get_active_turn,
     get_conversation,
     list_messages,
+    request_prewarm,
     start_turn,
 )
 from core.streams import ring_launch
 
 from api.auth.dependencies import CurrentUser
-from api.dependencies import AzureDep, RedisDep, SessionDep
+from api.dependencies import AzureDep, LaunchConfigDep, RedisDep, SessionDep
 from api.responses import (
     UNAUTHORIZED_RESPONSE,
     ErrorResponse,
@@ -285,6 +286,56 @@ async def send_message_route(
         raise _http(exc) from exc
     await ring_launch(redis, turn.id)
     return TurnResponse.model_validate(turn)
+
+
+@router.post(
+    "/{conversation_id}/prewarm",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Get ready for a message",
+    response_description="The hint was taken; there is nothing to return.",
+    responses={
+        status.HTTP_401_UNAUTHORIZED: UNAUTHORIZED_RESPONSE,
+        status.HTTP_404_NOT_FOUND: _NOT_FOUND,
+        status.HTTP_422_UNPROCESSABLE_CONTENT: error_response(
+            "The conversation id is malformed.",
+            model=ValidationErrorResponse,
+            examples={"Malformed id": _MALFORMED_ID_DETAIL},
+        ),
+    },
+)
+async def prewarm_conversation_route(
+    conversation_id: uuid.UUID,
+    user: CurrentUser,
+    session: SessionDep,
+    redis: RedisDep,
+    launch_config: LaunchConfigDep,
+) -> None:
+    """Tell the agent a message is coming, so it starts working on it sooner.
+
+    Call it when the user starts typing a message. It is only a hint: sending the
+    message works the same without it, just starts a few seconds later. It is
+    safe to call repeatedly; every 30 seconds or so while the user types is
+    enough.
+    While a turn is in progress it does nothing, and the readiness lapses after
+    a few minutes without a message.
+
+    Requires an access token, sent as `Authorization: Bearer <access_token>`.
+    """
+    try:
+        if launch_config is None:
+            # Turns can't run here: only check the conversation.
+            await get_conversation(
+                session, conversation_id=conversation_id, user_id=user.id
+            )
+            return
+        prewarm = await request_prewarm(
+            session, conversation_id=conversation_id, user_id=user.id
+        )
+    except ConversationNotFoundError as exc:
+        raise _http(exc) from exc
+    if prewarm is not None:
+        # Rung with the turn id it reserved: any ring wakes a loop.
+        await ring_launch(redis, prewarm.turn_id)
 
 
 @router.get(

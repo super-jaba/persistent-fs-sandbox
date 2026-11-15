@@ -16,6 +16,7 @@ from core.infra.database.tables import (
     FINISHED_TURN_STATUSES,
     Conversation,
     EntryKind,
+    SandboxPrewarm,
     SessionEntry,
     Turn,
     TurnStatus,
@@ -38,6 +39,7 @@ from .errors import (
     TurnNotFoundError,
 )
 from .models import Message
+from .prewarm import PREWARM_IDLE_S, take_prewarm
 from .tokens import new_turn_token, token_matches
 
 logger = logging.getLogger(__name__)
@@ -53,6 +55,8 @@ MESSAGE_KINDS = (
 )
 # Name of the partial unique index on turns that is the turn lock.
 _TURN_LOCK_INDEX = "uq_turns_one_active_per_conversation"
+# The same for prewarms: at most one under way per conversation.
+_PREWARM_LOCK_INDEX = "uq_sandbox_prewarms_one_live_per_conversation"
 # A starting turn's deadline: launches, retried while it lasts, have this long to
 # get the runner going.
 LAUNCH_BUDGET_S = 600
@@ -150,6 +154,10 @@ async def start_turn(
     one sooner). It must be launched within ``LAUNCH_BUDGET_S``, or the recovery
     loop fails it.
 
+    In the same transaction, the turn adopts the conversation's prewarm if it is
+    being created or ready and has time left (``take_prewarm``): the turn then
+    gets the id its sandbox is labelled with, and the launch uses that sandbox.
+
     Args:
         session: Session to write with. It is committed on success.
         conversation_id: Id of the conversation.
@@ -175,12 +183,15 @@ async def start_turn(
         session, conversation_id=conversation_id, user_id=user_id
     )
 
+    prewarmed_id = await take_prewarm(session, conversation_id=conversation.id)
     turn = Turn(
         conversation_id=conversation.id,
         prompt=prompt,
         deadline_at=func.now() + timedelta(seconds=LAUNCH_BUDGET_S),
         check_at=func.now(),
     )
+    if prewarmed_id is not None:
+        turn.id = prewarmed_id
     session.add(turn)
     try:
         await session.flush()
@@ -194,8 +205,59 @@ async def start_turn(
     # Load the server-computed times before committing, like _commit_turn.
     await session.refresh(turn)
     await session.commit()
-    logger.info("Started turn %s in conversation %s", turn.id, conversation_id)
+    logger.info(
+        "Started turn %s in conversation %s%s",
+        turn.id,
+        conversation_id,
+        " (prewarmed)" if prewarmed_id is not None else "",
+    )
     return turn
+
+
+async def request_prewarm(
+    session: AsyncSession, *, conversation_id: uuid.UUID, user_id: uuid.UUID
+) -> SandboxPrewarm | None:
+    """Queue a sandbox for the conversation's next turn, so it starts sooner.
+
+    For when the user starts typing. Does nothing while the conversation has an
+    active turn, or a prewarm already under way (a partial unique index admits
+    one at a time). The prewarm is due at once: a recovery loop creates its
+    sandbox (``ring_launch`` wakes one sooner). One no turn adopts within
+    ``PREWARM_IDLE_S`` is given up and its sandbox deleted.
+
+    Args:
+        session: Session to write with. It is committed when a prewarm is queued.
+        conversation_id: Id of the conversation.
+        user_id: Id of the user who must own it.
+
+    Returns:
+        The prewarm queued, or None if none was.
+
+    Raises:
+        ConversationNotFoundError: If the conversation isn't the user's or its
+            workspace is gone.
+    """
+    conversation = await get_conversation(
+        session, conversation_id=conversation_id, user_id=user_id
+    )
+    if await get_active_turn(session, conversation_id=conversation.id) is not None:
+        return None
+    prewarm = SandboxPrewarm(
+        conversation_id=conversation.id,
+        expires_at=func.now() + timedelta(seconds=PREWARM_IDLE_S),
+        check_at=func.now(),
+    )
+    session.add(prewarm)
+    try:
+        await session.flush()
+    except IntegrityError as exc:
+        await session.rollback()
+        if _PREWARM_LOCK_INDEX in str(exc.orig):
+            return None
+        raise
+    await session.commit()
+    logger.info("Queued prewarm %s in conversation %s", prewarm.id, conversation_id)
+    return prewarm
 
 
 async def set_turn_launched(

@@ -1,9 +1,13 @@
+import asyncio
 import logging
 import shlex
 import uuid
+from collections.abc import Mapping
 from dataclasses import dataclass
+from typing import TypedDict
 from urllib.parse import urlsplit
 
+from azure.containerapps.sandbox import EgressPolicy
 from pydantic import SecretStr
 from redis.asyncio import Redis
 
@@ -16,12 +20,14 @@ from core.infra.database.tables import (
     TurnStatus,
     TurnStopReason,
 )
-from core.infra.sandboxes import build_egress_policy
+from core.infra.errors import SandboxStartError
+from core.infra.sandboxes import SandboxRef, build_egress_policy
 from core.workspaces import ensure_workspace_storage
 
 from .actions import set_turn_launched, stop_turn
 from .errors import TurnLaunchError, TurnNotActiveError
 from .live import announce_turn_stopped
+from .prewarm import prewarm_create_in_flight
 
 logger = logging.getLogger(__name__)
 
@@ -32,6 +38,10 @@ AGENT_USER = "agent"
 AGENT_HOME = "/home/agent"
 TURNS_DIR = f"{AGENT_HOME}/turns"
 RUNNER = "/opt/venv/bin/runner"
+# Sandbox states a launch never adopts (as in AzureSandboxes.find_sandbox).
+DEAD_STATES = frozenset({"failed", "deleting"})
+# How often a launch looks again while a prewarm's create is in flight.
+PREWARM_POLL_S = 0.5
 
 
 @dataclass(frozen=True)
@@ -46,12 +56,16 @@ class TurnLaunchConfig:
         timeout_s: Wall-clock limit of a turn, in seconds. Keep it well below the
             sandbox group's ``defaultTimeoutSeconds``.
         model: Claude model id.
+        sandbox_lifetime_s: How long a sandbox lives from its creation before
+            Azure deletes it: the sandbox group's ``defaultTimeoutSeconds``. A
+            prewarmed sandbox is only used while that leaves time for a turn.
     """
 
     api_base_url: str
     max_turns: int
     timeout_s: int
     model: str = DEFAULT_MODEL
+    sandbox_lifetime_s: int = 3600
 
 
 async def launch_turn(
@@ -64,11 +78,16 @@ async def launch_turn(
 ) -> Turn | None:
     """Start a ``starting`` turn in a new sandbox of its own.
 
-    1. Makes sure the workspace's container and volume exist.
-    2. Deletes any sandbox still labelled with the workspace and waits until it
-       is gone: two sandboxes mounting one blob volume could corrupt files.
-    3. Creates the sandbox: the workspace volume at ``/workspace``, the turn
-       egress policy, labels ``{workspace, turn}``.
+    1. Makes sure the workspace's container and volume exist, and waits while a
+       prewarm's create is in flight (``prewarm_create_in_flight``), so the next
+       step sees its sandbox.
+    2. Adopts the workspace's sandbox labelled with this turn, if there is one
+       and it comes up Running: a prewarm the turn adopted (``take_prewarm``), or
+       one an earlier attempt at this launch created. Deletes every other
+       sandbox labelled with the workspace and waits until it is gone: two
+       sandboxes mounting one blob volume could corrupt files.
+    3. Otherwise creates the sandbox: the workspace volume at ``/workspace``, the
+       turn egress policy, labels ``{workspace, turn}`` (``turn_sandbox_args``).
     4. Issues the runner's token (``set_turn_launched``). The turn stays
        ``starting``: the runner checks in before the agent does anything, and
        only that makes the turn ``running`` (``set_turn_running``).
@@ -81,8 +100,9 @@ async def launch_turn(
     the recovery loop may have finished the turn before it existed. Opens its own
     sessions, since it commits between Azure calls. The recovery loop runs it on
     a turn it has claimed (``launch_due_turn``). Safe to repeat after a launch cut
-    off midway: step 2 removes that launch's sandbox, and ``set_turn_launched``
-    only takes a turn that is still ``starting``.
+    off midway: step 2 adopts that launch's sandbox, in which no runner was
+    started yet, and ``set_turn_launched`` only takes a turn that is still
+    ``starting``.
 
     Args:
         db: Database to open sessions on.
@@ -103,6 +123,7 @@ async def launch_turn(
         conversation = await session.get(Conversation, turn.conversation_id)
         assert conversation is not None
         prompt, session_id = turn.prompt, conversation.session_id
+        conversation_id = conversation.id
         try:
             workspace = await ensure_workspace_storage(
                 session, infra, workspace_id=conversation.workspace_id
@@ -119,14 +140,19 @@ async def launch_turn(
     logger.info("Launching turn %s", turn_id)
     sandbox_id: str | None = None
     try:
-        for ref in await infra.sandboxes.list_sandboxes(labels=workspace_labels):
-            logger.warning("Deleting leftover sandbox %s of %s", ref.id, volume)
-            await infra.sandboxes.delete_sandbox(ref.id)
-        ref = await infra.sandboxes.create_sandbox(
-            volume_name=volume,
-            labels={**workspace_labels, TURN_LABEL: turn_id.hex},
-            egress_policy=build_egress_policy(_host(config.api_base_url)),
+        await _wait_for_prewarm_create(db, conversation_id=conversation_id)
+        ref = await _adopt_sandbox(
+            infra, turn_id=turn_id, volume=volume, workspace_labels=workspace_labels
         )
+        if ref is None:
+            ref = await infra.sandboxes.create_sandbox(
+                **turn_sandbox_args(
+                    volume=volume,
+                    workspace_labels=workspace_labels,
+                    turn_id=turn_id,
+                    config=config,
+                )
+            )
         sandbox_id = ref.id
         async with db.session() as session:
             turn, token = await set_turn_launched(
@@ -206,6 +232,97 @@ async def release_turn_sandbox(
             logger.info("Deleted sandbox %s of turn %s", sandbox, turn_id)
     except Exception:
         logger.exception("Couldn't delete the sandbox of turn %s", turn_id)
+
+
+class TurnSandboxArgs(TypedDict):
+    """Arguments of ``create_sandbox`` and ``begin_create_sandbox`` for a turn."""
+
+    volume_name: str
+    labels: dict[str, str]
+    egress_policy: EgressPolicy
+
+
+def turn_sandbox_args(
+    *,
+    volume: str,
+    workspace_labels: Mapping[str, str],
+    turn_id: uuid.UUID,
+    config: TurnLaunchConfig,
+) -> TurnSandboxArgs:
+    """Describe the sandbox a turn runs in, for creating it.
+
+    The launch creates it this way, and so does a prewarm, ahead of the turn
+    whose id it reserved: the workspace volume, labels ``{workspace, turn}``, and
+    the turn egress policy.
+
+    Args:
+        volume: The workspace's volume (``Workspace.storage_name``).
+        workspace_labels: The workspace's labels (``Workspace.sandbox_labels``).
+        turn_id: Id of the turn the sandbox is for.
+        config: How turns are run.
+
+    Returns:
+        Keyword arguments for ``create_sandbox`` or ``begin_create_sandbox``.
+
+    Raises:
+        ValueError: If ``config.api_base_url`` has no host.
+    """
+    return TurnSandboxArgs(
+        volume_name=volume,
+        labels={**workspace_labels, TURN_LABEL: turn_id.hex},
+        egress_policy=build_egress_policy(_host(config.api_base_url)),
+    )
+
+
+async def _wait_for_prewarm_create(
+    db: DatabaseSessionManager, *, conversation_id: uuid.UUID
+) -> None:
+    # Bounded by the create's claim, which prewarm_create_in_flight checks.
+    while True:
+        async with db.session() as session:
+            if not await prewarm_create_in_flight(
+                session, conversation_id=conversation_id
+            ):
+                return
+        await asyncio.sleep(PREWARM_POLL_S)
+
+
+async def _adopt_sandbox(
+    infra: AzureInfra,
+    *,
+    turn_id: uuid.UUID,
+    volume: str,
+    workspace_labels: Mapping[str, str],
+) -> SandboxRef | None:
+    """Bring the turn's own sandbox to Running and delete every other one.
+
+    Returns the Running sandbox, or None if there is none or it won't start (it
+    is deleted then too), for the caller to create one.
+    """
+    refs = await infra.sandboxes.list_sandboxes(labels=workspace_labels)
+    own = next(
+        (
+            ref
+            for ref in refs
+            if ref.labels.get(TURN_LABEL) == turn_id.hex
+            and ref.state.lower() not in DEAD_STATES
+        ),
+        None,
+    )
+    for ref in refs:
+        if ref is not own:
+            logger.warning("Deleting leftover sandbox %s of %s", ref.id, volume)
+            await infra.sandboxes.delete_sandbox(ref.id)
+    if own is None:
+        return None
+    try:
+        running = await infra.sandboxes.ensure_running(own.id)
+    except SandboxStartError:
+        logger.warning("Sandbox %s of turn %s didn't start", own.id, turn_id)
+        await infra.sandboxes.delete_sandbox(own.id)
+        return None
+    logger.info("Turn %s adopts its prewarmed sandbox %s", turn_id, own.id)
+    return running
 
 
 def _host(url: str) -> str:

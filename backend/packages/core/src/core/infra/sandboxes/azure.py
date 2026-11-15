@@ -1,5 +1,7 @@
 import asyncio
+import re
 from collections.abc import Mapping
+from datetime import UTC, datetime
 
 from azure.containerapps.sandbox import (
     AzureBlobByoManagedIdentityAuth,
@@ -8,8 +10,9 @@ from azure.containerapps.sandbox import (
     SandboxGroupIdentitySelector,
     SandboxVolume,
 )
-from azure.containerapps.sandbox.aio import SandboxGroupClient
+from azure.containerapps.sandbox.aio import SandboxClient, SandboxGroupClient
 from azure.core.exceptions import HttpResponseError, ResourceNotFoundError
+from azure.core.polling import AsyncLROPoller
 
 from core.infra.errors import SandboxStartError, VolumeInUseError
 
@@ -208,34 +211,51 @@ class AzureSandboxes:
             HttpResponseError: If Azure refuses the create, e.g. 400 when a secret
                 the egress policy references doesn't exist in the group.
         """
-        spec = self._spec
         try:
-            # Never pass snapshot_id: the SDK rejects volumes with it.
-            poller = await self._throttle.call(
-                lambda: self._client.begin_create_sandbox(
-                    # Exactly one source: our disk image, else the public disk.
-                    disk=None if spec.disk_image_id else spec.disk,
-                    disk_id=spec.disk_image_id,
-                    cpu=spec.cpu,
-                    memory=spec.memory,
-                    auto_suspend_seconds=spec.auto_suspend_seconds,
-                    labels=dict(labels),
-                    environment=dict(environment) if environment else None,
-                    egress_policy=egress_policy,
-                    volumes=[
-                        SandboxVolume(
-                            volume_name=volume_name, mountpoint=spec.mount_path
-                        )
-                    ],
-                    polling_timeout=START_TIMEOUT_SECONDS,
-                    polling_interval=START_POLL_SECONDS,
-                )
+            poller = await self._begin_create(
+                volume_name=volume_name,
+                labels=labels,
+                environment=environment,
+                egress_policy=egress_policy,
             )
             sandbox_client = await poller.result()
             sandbox = await self._throttle.call(sandbox_client.get)
         except (TimeoutError, RuntimeError) as exc:
             raise SandboxStartError(str(exc)) from exc
         return _to_ref(sandbox)
+
+    async def begin_create_sandbox(
+        self,
+        *,
+        volume_name: str,
+        labels: Mapping[str, str],
+        environment: Mapping[str, str] | None = None,
+        egress_policy: EgressPolicy | None = None,
+    ) -> None:
+        """Start creating a sandbox like ``create_sandbox``, without waiting.
+
+        Returns once Azure has accepted the create: from then on the sandbox is
+        listed (``Creating`` at first) under its labels, so give it labels that
+        find it alone. ``ensure_running`` waits until it is Running.
+
+        Args:
+            volume_name: Volume to mount at ``spec.mount_path``; create it first
+                with ``ensure_volume``.
+            labels: Labels to find the sandbox by later.
+            environment: Env vars of the sandbox. Never put secrets here: the
+                agent can read them.
+            egress_policy: Outbound traffic rules (``build_egress_policy``). None
+                leaves the group's default, which allows everything.
+
+        Raises:
+            HttpResponseError: If Azure refuses the create.
+        """
+        await self._begin_create(
+            volume_name=volume_name,
+            labels=labels,
+            environment=environment,
+            egress_policy=egress_policy,
+        )
 
     async def ensure_running(self, sandbox_id: str) -> SandboxRef:
         """Bring a found sandbox to Running, resuming it if it is stopped.
@@ -350,6 +370,36 @@ class AzureSandboxes:
         """
         await self._start_delete(sandbox_id)
 
+    async def _begin_create(
+        self,
+        *,
+        volume_name: str,
+        labels: Mapping[str, str],
+        environment: Mapping[str, str] | None,
+        egress_policy: EgressPolicy | None,
+    ) -> AsyncLROPoller[SandboxClient]:
+        """Send the create; the poller waits until the sandbox is Running."""
+        spec = self._spec
+        # Never pass snapshot_id: the SDK rejects volumes with it.
+        return await self._throttle.call(
+            lambda: self._client.begin_create_sandbox(
+                # Exactly one source: our disk image, else the public disk.
+                disk=None if spec.disk_image_id else spec.disk,
+                disk_id=spec.disk_image_id,
+                cpu=spec.cpu,
+                memory=spec.memory,
+                auto_suspend_seconds=spec.auto_suspend_seconds,
+                labels=dict(labels),
+                environment=dict(environment) if environment else None,
+                egress_policy=egress_policy,
+                volumes=[
+                    SandboxVolume(volume_name=volume_name, mountpoint=spec.mount_path)
+                ],
+                polling_timeout=START_TIMEOUT_SECONDS,
+                polling_interval=START_POLL_SECONDS,
+            )
+        )
+
     async def _start_delete(self, sandbox_id: str) -> bool:
         """Send a delete; return False if the sandbox is already gone."""
         sandbox_client = self._client.get_sandbox_client(sandbox_id)
@@ -386,5 +436,21 @@ def _is_dead(sandbox: Sandbox) -> bool:
 
 def _to_ref(sandbox: Sandbox) -> SandboxRef:
     return SandboxRef(
-        id=sandbox.id, state=sandbox.state or "", labels=dict(sandbox.labels)
+        id=sandbox.id,
+        state=sandbox.state or "",
+        labels=dict(sandbox.labels),
+        created_at=_parse_time(sandbox.created_at),
     )
+
+
+def _parse_time(value: str | None) -> datetime | None:
+    """Parse an ISO 8601 time from Azure; None if absent or unreadable."""
+    if not value:
+        return None
+    # Azure may send 7 fractional digits; Python reads at most 6.
+    value = re.sub(r"(\.\d{6})\d+", r"\1", value)
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)

@@ -1,12 +1,13 @@
-"""The recovery loop: launches turns, ends those their runner can't, and deletes
-their sandboxes.
+"""The recovery loop: launches turns, ends those their runner can't, deletes
+their sandboxes, and prewarms sandboxes for turns to come.
 
 Each API replica runs ``run_recovery``. It claims turns whose ``check_at`` has
 passed (``schedule.py``): it launches a turn waiting for that
 (``launch_due_turn``), and acts on any other's current status (``check_turn``).
 A launch lost with its process is claimed again and retried, until the turn's
 launch budget runs out. The launch doorbell (``ring_launch``) wakes a loop as
-soon as a turn starts; without it, the next poll finds the turn anyway.
+soon as a turn starts; without it, the next poll finds the turn anyway. Prewarms
+(``prewarm.py``) are claimed the same way and handled by ``check_prewarm``.
 A runner's heartbeat is evidence, never a verdict: a turn is failed as lost only
 when a probe of its sandbox finds the runner dead, or alive but silent for long.
 A conversation unlocks only once nothing can still be changing its workspace: a
@@ -19,18 +20,42 @@ import asyncio
 import logging
 import shlex
 import uuid
+from datetime import UTC, datetime, timedelta
 from typing import Literal
 
 from redis.asyncio import Redis
 
 from core.infra.azure import AzureInfra
 from core.infra.database import DatabaseSessionManager
-from core.infra.database.tables import TurnStatus, TurnStopReason
+from core.infra.database.tables import (
+    Conversation,
+    PrewarmStatus,
+    TurnStatus,
+    TurnStopReason,
+)
 from core.streams import forget_turn_auth, heartbeat_age, wait_for_launch
+from core.workspaces import ensure_workspace_storage
 
-from .actions import finish_stopped_turn, stop_turn
-from .launch import TURN_LABEL, TURNS_DIR, TurnLaunchConfig, launch_turn
+from .actions import HARD_GRACE_S, finish_stopped_turn, stop_turn
+from .launch import (
+    TURN_LABEL,
+    TURNS_DIR,
+    TurnLaunchConfig,
+    launch_turn,
+    turn_sandbox_args,
+)
 from .live import announce_turn_end, announce_turn_stopped
+from .prewarm import (
+    PREWARM_MARGIN_S,
+    DuePrewarm,
+    begin_prewarm_create,
+    claim_due_prewarms,
+    end_prewarm_create,
+    finish_released_prewarm,
+    release_prewarm,
+    reschedule_prewarm,
+    set_prewarm_ready,
+)
 from .schedule import (
     DueTurn,
     claim_due_turns,
@@ -62,6 +87,10 @@ ITEM_TIMEOUT_S = 60
 # launch cut off by its timeout is retried until the launch budget runs out.
 CLAIM_LAUNCH_S = 300
 LAUNCH_TIMEOUT_S = 240
+# The same for a prewarm, which only asks Azure to start a sandbox. A launch
+# waits for a prewarm's create at most its claim, so keep it short.
+CLAIM_PREWARM_S = 60
+PREWARM_TIMEOUT_S = 45
 # At shutdown, how long launches in hand may still finish. ACA gives a replica
 # 30 s between SIGTERM and SIGKILL.
 SHUTDOWN_WAIT_S = 20
@@ -221,6 +250,59 @@ async def launch_due_turn(
     await launch_turn(db, infra, redis, turn_id=due.id, config=launch)
 
 
+async def check_prewarm(
+    db: DatabaseSessionManager,
+    infra: AzureInfra,
+    due: DuePrewarm,
+    *,
+    launch: TurnLaunchConfig | None,
+) -> None:
+    """Move a claimed prewarm on, from its status when claimed.
+
+    - ``pending``: create its sandbox, unless the conversation has an active
+      turn, or its workspace has any sandbox already (a turn running from another
+      tab, or the last turn's sandbox still going away): then it is ``failed``,
+      and no sandbox is touched. The create isn't waited for: the prewarm is
+      ``ready`` once Azure accepts it, adoptable until ``PREWARM_IDLE_S`` after
+      it was asked for, or while the sandbox's lifetime still fits a whole turn
+      if that ends sooner.
+    - ``creating`` past its claim (the loop creating it died), or ``ready`` past
+      ``expires_at``: give it up (``releasing``).
+    - ``releasing``: delete its own sandbox, the one labelled with its reserved
+      turn id; once it is gone, it is ``released``.
+
+    Every step is safe to repeat and to run twice at once.
+
+    Args:
+        db: Database to open sessions on.
+        infra: Azure clients.
+        due: The claimed prewarm.
+        launch: How turns are run. None when the API has no
+            ``INTERNAL_BASE_URL``: a pending prewarm then fails.
+    """
+    match due.status:
+        case PrewarmStatus.PENDING:
+            await _create_prewarm(db, infra, due, launch=launch)
+        case PrewarmStatus.CREATING | PrewarmStatus.READY:
+            async with db.session() as session:
+                await release_prewarm(
+                    session, prewarm_id=due.id, seen_status=due.status
+                )
+        case PrewarmStatus.RELEASING:
+            if await remaining_sandboxes(infra, turn_id=due.turn_id):
+                async with db.session() as session:
+                    await reschedule_prewarm(
+                        session,
+                        prewarm_id=due.id,
+                        seen_status=due.status,
+                        delay_s=DELETE_RECHECK_S,
+                    )
+                return
+            async with db.session() as session:
+                await finish_released_prewarm(session, prewarm_id=due.id)
+            logger.info("Released prewarm %s", due.id)
+
+
 async def run_recovery(
     db: DatabaseSessionManager,
     infra: AzureInfra,
@@ -234,17 +316,18 @@ async def run_recovery(
 
     Each pass claims turns waiting to be launched, up to its free launch slots,
     and runs ``launch_due_turn`` on each in the background, limited to
-    ``LAUNCH_TIMEOUT_S``. Then it claims the other due turns, up to its free
-    check slots, and runs ``check_turn`` on each, limited to ``ITEM_TIMEOUT_S``.
-    Separate slots keep slow launches from holding up stops and probes. Passes
-    run every ``POLL_S``, or as soon as a launch rings. A turn whose handling
-    fails is looked at again ``RECHECK_S`` later; a failed claim is logged and
-    retried. Safe to run in several processes at once.
+    ``LAUNCH_TIMEOUT_S``. Due prewarms take the launch slots left, and run
+    ``check_prewarm`` limited to ``PREWARM_TIMEOUT_S``. Then it claims the other
+    due turns, up to its free check slots, and runs ``check_turn`` on each,
+    limited to ``ITEM_TIMEOUT_S``. Separate slots keep slow launches from holding
+    up stops and probes. Passes run every ``POLL_S``, or as soon as a launch
+    rings. A turn whose handling fails is looked at again ``RECHECK_S`` later; a
+    failed claim is logged and retried. Safe to run in several processes at once.
 
-    Cancelling it cancels the checks in hand at once, and gives the launches in
-    hand ``SHUTDOWN_WAIT_S`` to finish; the launches it then cancels are due
-    again at once, for another process to retry. Any other claim expires after
-    its length and another process picks the turn up.
+    Cancelling it cancels the checks and prewarms in hand at once, and gives the
+    launches in hand ``SHUTDOWN_WAIT_S`` to finish; the launches it then cancels
+    are due again at once, for another process to retry. Any other claim expires
+    after its length and another process picks the turn or prewarm up.
 
     Example::
 
@@ -267,6 +350,7 @@ async def run_recovery(
     grace_until = loop.time() + STARTUP_GRACE_S
     checks: set[asyncio.Task[None]] = set()
     launches: dict[asyncio.Task[None], uuid.UUID] = {}
+    prewarms: set[asyncio.Task[None]] = set()
     try:
         await _schedule_unscheduled(db)
         while True:
@@ -279,6 +363,16 @@ async def run_recovery(
                     )
                     launches[task] = due.id
                     task.add_done_callback(launches.pop)
+            # Prewarms get the launch slots launches left: turns come first.
+            free = min(launch_concurrency - len(launches) - len(prewarms), CLAIM_LIMIT)
+            if free > 0:
+                for due in await _claim_prewarms(db, free):
+                    task = asyncio.create_task(
+                        _handle_prewarm(db, infra, due, launch=launch),
+                        name=f"prewarm-{due.id}",
+                    )
+                    prewarms.add(task)
+                    task.add_done_callback(prewarms.discard)
             free = min(concurrency - len(checks), CLAIM_LIMIT)
             if free > 0:
                 in_grace = loop.time() < grace_until
@@ -291,9 +385,10 @@ async def run_recovery(
                     task.add_done_callback(checks.discard)
             await wait_for_launch(redis, POLL_S)
     finally:
-        for task in checks:
+        # A prewarm cut off here is given up once its claim ends.
+        for task in checks | prewarms:
             task.cancel()
-        await asyncio.gather(*checks, return_exceptions=True)
+        await asyncio.gather(*checks, *prewarms, return_exceptions=True)
         await _abandon_launches(db, dict(launches))
 
 
@@ -331,6 +426,82 @@ async def _check_running(
     else:
         # No heartbeat at all is never a verdict: Redis may have lost it.
         await _reschedule(db, due, RECHECK_S)
+
+
+async def _create_prewarm(
+    db: DatabaseSessionManager,
+    infra: AzureInfra,
+    due: DuePrewarm,
+    *,
+    launch: TurnLaunchConfig | None,
+) -> None:
+    if launch is None:
+        logger.error("Can't prewarm %s: API_INTERNAL_BASE_URL is not set", due.id)
+        async with db.session() as session:
+            if await begin_prewarm_create(
+                session, prewarm_id=due.id, claim_s=CLAIM_PREWARM_S
+            ):
+                await end_prewarm_create(session, prewarm_id=due.id, released=False)
+        return
+    async with db.session() as session:
+        if not await begin_prewarm_create(
+            session, prewarm_id=due.id, claim_s=CLAIM_PREWARM_S
+        ):
+            logger.info("Prewarm %s not needed: a turn is active", due.id)
+            return
+    created = False
+    try:
+        async with db.session() as session:
+            conversation = await session.get(Conversation, due.conversation_id)
+            assert conversation is not None
+            workspace = await ensure_workspace_storage(
+                session, infra, workspace_id=conversation.workspace_id
+            )
+            volume, workspace_labels = workspace.storage_name, workspace.sandbox_labels
+        if await infra.sandboxes.list_sandboxes(labels=workspace_labels):
+            # Maybe a turn running from another tab: never touch its sandbox.
+            logger.info("Prewarm %s not created: %s has a sandbox", due.id, volume)
+            async with db.session() as session:
+                await end_prewarm_create(session, prewarm_id=due.id, released=False)
+            return
+        created = True
+        await infra.sandboxes.begin_create_sandbox(
+            **turn_sandbox_args(
+                volume=volume,
+                workspace_labels=workspace_labels,
+                turn_id=due.turn_id,
+                config=launch,
+            )
+        )
+        refs = await infra.sandboxes.list_sandboxes(
+            labels={TURN_LABEL: due.turn_id.hex}
+        )
+    except Exception:
+        logger.exception("Couldn't prewarm %s", due.id)
+        async with db.session() as session:
+            await end_prewarm_create(session, prewarm_id=due.id, released=created)
+        return
+    ref = refs[0] if refs else None
+    born = ref.created_at if ref is not None and ref.created_at else datetime.now(UTC)
+    usable_until = born + timedelta(
+        seconds=launch.sandbox_lifetime_s
+        - launch.timeout_s
+        - HARD_GRACE_S
+        - PREWARM_MARGIN_S
+    )
+    async with db.session() as session:
+        status = await set_prewarm_ready(
+            session,
+            prewarm_id=due.id,
+            sandbox_id=ref.id if ref is not None else None,
+            usable_until=usable_until,
+        )
+    if status is None:
+        # Given up while it was created: its sandbox must not outlive it.
+        logger.warning("Prewarm %s was given up while it was created", due.id)
+        await remaining_sandboxes(infra, turn_id=due.turn_id)
+    else:
+        logger.info("Prewarm %s is %s (sandbox %s)", due.id, status, ref and ref.id)
 
 
 async def _stop(
@@ -403,6 +574,42 @@ async def _handle_launch(
         except Exception:
             # The claim expires anyway, after CLAIM_LAUNCH_S.
             logger.exception("Couldn't reschedule turn %s", due.id)
+
+
+async def _handle_prewarm(
+    db: DatabaseSessionManager,
+    infra: AzureInfra,
+    due: DuePrewarm,
+    *,
+    launch: TurnLaunchConfig | None,
+) -> None:
+    try:
+        async with asyncio.timeout(PREWARM_TIMEOUT_S):
+            await check_prewarm(db, infra, due, launch=launch)
+    except Exception:
+        logger.exception("Couldn't handle prewarm %s (%s)", due.id, due.status)
+        try:
+            async with db.session() as session:
+                await reschedule_prewarm(
+                    session,
+                    prewarm_id=due.id,
+                    seen_status=due.status,
+                    delay_s=RECHECK_S,
+                )
+        except Exception:
+            # The claim expires anyway, after CLAIM_PREWARM_S.
+            logger.exception("Couldn't reschedule prewarm %s", due.id)
+
+
+async def _claim_prewarms(db: DatabaseSessionManager, limit: int) -> list[DuePrewarm]:
+    try:
+        async with db.session() as session:
+            return await claim_due_prewarms(
+                session, limit=limit, claim_s=CLAIM_PREWARM_S
+            )
+    except Exception:
+        logger.exception("Couldn't claim due prewarms")
+        return []
 
 
 async def _abandon_launches(
