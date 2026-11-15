@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import uuid
 from datetime import timedelta
@@ -18,6 +19,13 @@ logger = logging.getLogger(__name__)
 
 UPLOAD_URL_TTL = timedelta(minutes=15)
 DOWNLOAD_URL_TTL = timedelta(minutes=5)
+# How long a failed or cancelled ensure waits for its clean-up before leaving it
+# to finish in the background.
+CLEANUP_WAIT_S = 20
+
+# Clean-ups that outlived the call that started them; kept so they aren't
+# garbage collected half-way.
+_cleanups: set[asyncio.Task[None]] = set()
 
 
 async def create_workspace(
@@ -51,9 +59,10 @@ async def ensure_workspace_storage(
 
     Idempotent: safe to call any number of times, concurrently, and after a crash.
     No lock or transaction is held during the Azure calls, which can take seconds:
-    the status is read again after them instead. If ``delete_workspace`` started
-    meanwhile, it may have removed the storage before these calls recreated it, so
-    this call deletes it again and fails.
+    the status is read again after them instead, also when they fail or are
+    cancelled. If ``delete_workspace`` started meanwhile, it may have removed the
+    storage before these calls recreated it, so this call deletes it again and
+    fails.
 
     Args:
         session: Session to read with. Its transaction is ended before the Azure
@@ -77,25 +86,56 @@ async def ensure_workspace_storage(
     logger.info("Ensuring storage of workspace %s", workspace_id)
 
     name = workspace.storage_name
-    await infra.blobs.ensure_container(name)
-    await infra.sandboxes.ensure_volume(
-        name, container_resource_id=infra.blobs.container_resource_id(name)
-    )
+    try:
+        await infra.blobs.ensure_container(name)
+        await infra.sandboxes.ensure_volume(
+            name, container_resource_id=infra.blobs.container_resource_id(name)
+        )
+    except BaseException:
+        # A call that failed or was cancelled may still have recreated storage a
+        # delete had already removed, and nothing would look at it again.
+        try:
+            await _undo_if_deleted(session, infra, workspace_id, name)
+        except Exception:
+            logger.exception("Couldn't clean up after workspace %s", workspace_id)
+        raise
+    if await _undo_if_deleted(session, infra, workspace_id, name):
+        raise WorkspaceNotFoundError(f"Workspace {workspace_id} not found.")
+    logger.info("Workspace %s storage is ready", workspace_id)
+    return workspace
 
+
+async def _undo_if_deleted(
+    session: AsyncSession, infra: AzureInfra, workspace_id: uuid.UUID, name: str
+) -> bool:
     status = await session.scalar(
         select(Workspace.status).where(Workspace.id == workspace_id)
     )
     await session.commit()
-    if status != WorkspaceStatus.ACTIVE:
-        # Still active here means any delete marks it later, so its deletes come
-        # after the calls above. Otherwise they may have come before.
-        logger.warning(
-            "Workspace %s was deleted while its storage was ensured", workspace_id
-        )
-        await _delete_storage_again(infra, name)
-        raise WorkspaceNotFoundError(f"Workspace {workspace_id} not found.")
-    logger.info("Workspace %s storage is ready", workspace_id)
-    return workspace
+    if status == WorkspaceStatus.ACTIVE:
+        # Any delete marks it later, so its deletes come after the calls above.
+        return False
+    logger.warning(
+        "Workspace %s was deleted while its storage was ensured", workspace_id
+    )
+    # Shielded, so another cancellation can't stop it half-way; waited for only
+    # so long, so a shutdown doesn't hang on Azure.
+    cleanup = asyncio.create_task(_delete_storage_again(infra, name))
+    _cleanups.add(cleanup)
+    cleanup.add_done_callback(_cleanup_done)
+    try:
+        async with asyncio.timeout(CLEANUP_WAIT_S):
+            await asyncio.shield(cleanup)
+    except TimeoutError:
+        logger.warning("Storage %s is still being deleted in the background", name)
+    return True
+
+
+def _cleanup_done(task: asyncio.Task[None]) -> None:
+    _cleanups.discard(task)
+    # Logged here too, for a clean-up nobody waits for any more.
+    if not task.cancelled() and (exc := task.exception()) is not None:
+        logger.error("Couldn't delete storage again", exc_info=exc)
 
 
 async def _delete_storage_again(infra: AzureInfra, name: str) -> None:

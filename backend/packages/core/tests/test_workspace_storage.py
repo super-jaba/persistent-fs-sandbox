@@ -1,3 +1,4 @@
+import asyncio
 from typing import cast
 
 import pytest
@@ -142,5 +143,78 @@ def test_a_volume_still_mounted_is_left_to_the_delete(run):
         # Its sandboxes still exist, so the delete hasn't reached the volume yet
         # and will remove the container after it.
         assert storage.calls[2:] == [("delete_volume", workspace.storage_name)]
+
+    run(body)
+
+
+def test_a_failed_call_still_cleans_up_after_a_delete(run):
+    async def body(world):
+        workspace = await _workspace(world)
+        storage = _Storage(world)
+
+        async def delete_then_fail():
+            await _mark_deleting(world, workspace)
+            raise RuntimeError("Azure is unreachable")
+
+        storage.on_volume = delete_then_fail
+
+        with pytest.raises(RuntimeError, match="unreachable"):
+            await _ensure(world, storage, workspace)
+
+        name = workspace.storage_name
+        assert storage.calls[2:] == [
+            ("delete_volume", name),
+            ("delete_container", name),
+        ]
+
+    run(body)
+
+
+def test_a_failed_call_on_an_active_workspace_deletes_nothing(run):
+    async def body(world):
+        workspace = await _workspace(world)
+        storage = _Storage(world)
+
+        async def fail():
+            raise RuntimeError("Azure is unreachable")
+
+        storage.on_volume = fail
+
+        with pytest.raises(RuntimeError, match="unreachable"):
+            await _ensure(world, storage, workspace)
+
+        # The next ensure finishes the storage.
+        assert [call for call, _ in storage.calls] == [
+            "ensure_container",
+            "ensure_volume",
+        ]
+
+    run(body)
+
+
+def test_a_cancelled_ensure_still_cleans_up_after_a_delete(run):
+    async def body(world):
+        workspace = await _workspace(world)
+        storage = _Storage(world)
+        waiting = asyncio.Event()
+
+        async def delete_then_hang():
+            await _mark_deleting(world, workspace)
+            waiting.set()
+            await asyncio.Event().wait()
+
+        storage.on_volume = delete_then_hang
+        ensure = asyncio.create_task(_ensure(world, storage, workspace))
+        await waiting.wait()
+        ensure.cancel()
+
+        with pytest.raises(asyncio.CancelledError):
+            await ensure
+
+        name = workspace.storage_name
+        assert storage.calls[2:] == [
+            ("delete_volume", name),
+            ("delete_container", name),
+        ]
 
     run(body)
