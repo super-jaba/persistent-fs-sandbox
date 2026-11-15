@@ -29,7 +29,7 @@ Layer -> resource group (names come from `common/naming.bicep`):
 | Layer | Group | Purpose |
 |---|---|---|
 | shared | rg1 | user-assigned identities, ACR, Key Vault |
-| app | rg2 | Log Analytics, ACA environment, API Container App, migration job |
+| app | rg2 | Log Analytics, ACA environment, API Container App, migration job, web Container App |
 | compute | rg3 | ACA sandbox group |
 | data | rg4 | workspace storage, Redis, Postgres |
 | - | rg5 | scratch; never referenced by main.bicep |
@@ -92,7 +92,11 @@ Read `main.bicep` for what actually exists today; this table is the intended spl
   subscription rights we lack. Keep purge protection off; add a name seed if a vault must be recreated.
 - **Container App images:** `apiImage` defaults to empty (no app or job), and `make`
   passes the image the app runs now (`API_IMAGE`), so infra deploys never roll it back.
-  Release with `make api-image`, `make api-migrate`, `make api-deploy`.
+  Release with `make api-image`, `make api-migrate`, `make api-deploy`. The web app works
+  the same way (`webImage`, `WEB_IMAGE`; `make web-image`, `make web-deploy`).
+- **The web origin in `corsOrigins` is a literal** (`https://<webApp>.<environment default
+  domain>`): renaming the web app or the environment changes it, so update `main.bicepparam`
+  in the same change, or the browser fails CORS on the API and on Blob.
 - **Log Analytics lives in the app layer**, so the ACA environment reads its key with
   `listKeys()` locally; never pass a shared key through module outputs.
 - **Postgres child resources** (databases, administrators, firewall rules) conflict

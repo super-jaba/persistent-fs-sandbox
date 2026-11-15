@@ -20,6 +20,8 @@ func names(slot string) object => {
   sandboxIdentity: 'id-${project}-sandbox-${slot}'
   // User-assigned identity the API and its migration job run as.
   apiIdentity: 'id-${project}-api-${slot}'
+  // User-assigned identity the web app pulls its image with (AcrPull only).
+  webIdentity: 'id-${project}-web-${slot}'
   // Globally unique names below end in the same 6-character suffix.
   // Storage names: 3-24 lowercase alphanumerics.
   // 'st' + 'agents' + 'ws' + slot + 6 = 17 characters.
@@ -36,5 +38,6 @@ func names(slot string) object => {
   logAnalytics: 'log-${project}-${slot}'
   appEnvironment: 'cae-${project}-${slot}-cus'
   apiApp: 'ca-${project}-api-${slot}-cus'
+  webApp: 'ca-${project}-web-${slot}-cus'
   migrateJob: 'job-${project}-migrate-${slot}-cus'
 }

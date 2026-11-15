@@ -1,11 +1,13 @@
 // Layer: app. Deployed into the app resource group (slot-<x>-rg2).
-// Holds the Container Apps environment, the API container app and the manual
-// migration job, plus the Log Analytics workspace they log to. The workspace
+// Holds the Container Apps environment, the API container app, the manual
+// migration job and the web app (the frontend's static build), plus the Log
+// Analytics workspace they log to. The workspace
 // lives here, not in shared, so the environment reads its key with listKeys()
 // instead of passing a secret through module outputs.
 //
-// The app and the job exist only once an image is given (apiImage). make passes
-// the image that is already running, so infra deploys never roll the app back.
+// The API app and the job exist only once an image is given (apiImage), and the
+// web app only once webImage is. make passes the images that are already running,
+// so infra deploys never roll an app back.
 
 import { keyVaultEnvSecret } from '../common/types.bicep'
 
@@ -27,8 +29,14 @@ param apiAppName string
 @description('Migration job name (from common/naming.bicep).')
 param migrateJobName string
 
+@description('Web container app name (from common/naming.bicep).')
+param webAppName string
+
 @description('Full API image reference, e.g. "cragentsh123456.azurecr.io/api:abc1234". Empty: create neither the app nor the job.')
 param apiImage string = ''
+
+@description('Full web image reference, e.g. "cragentsh123456.azurecr.io/web:abc1234". Empty: no web app.')
+param webImage string = ''
 
 @description('Resource ID of the identity the app and job run as (from the shared layer).')
 param apiIdentityId string
@@ -39,7 +47,10 @@ param apiIdentityName string
 @description('Client ID of that identity, so DefaultAzureCredential picks it (AZURE_CLIENT_ID).')
 param apiIdentityClientId string
 
-@description('Login server of the registry the image comes from.')
+@description('Resource ID of the identity the web app pulls its image with (from the shared layer).')
+param webIdentityId string
+
+@description('Login server of the registry the images come from.')
 param registryLoginServer string
 
 @description('Vault URI (ends with "/") holding the API secrets.')
@@ -48,7 +59,7 @@ param keyVaultUri string
 @description('API env vars read from Key Vault secrets. Each secret must exist before the app is deployed.')
 param keyVaultSecrets keyVaultEnvSecret[]
 
-@description('Origins allowed to call the API from a browser.')
+@description('Origins allowed to call the API from a browser (local dev and the web app).')
 param corsOrigins string[]
 
 @description('Postgres server host name.')
@@ -92,6 +103,7 @@ param tags object
 
 var layerTags = union(tags, { layer: 'app' })
 var deployApi = !empty(apiImage)
+var deployWeb = !empty(webImage)
 
 // Entra-only Postgres: the user is the identity's name and the password a token.
 // The API goes through PgBouncer when the server has it, so replicas share a few
@@ -282,7 +294,75 @@ resource migrate 'Microsoft.App/jobs@2025-01-01' = if (deployApi) {
   }
 }
 
+// The frontend: nginx serving the Vite build, which calls the API directly (CORS).
+resource web 'Microsoft.App/containerApps@2025-01-01' = if (deployWeb) {
+  name: webAppName
+  location: location
+  tags: layerTags
+  identity: {
+    type: 'UserAssigned'
+    userAssignedIdentities: {
+      '${webIdentityId}': {}
+    }
+  }
+  properties: {
+    environmentId: environment.id
+    configuration: {
+      activeRevisionsMode: 'Single'
+      ingress: {
+        external: true
+        targetPort: 8080
+        transport: 'auto'
+        allowInsecure: false
+      }
+      registries: [
+        {
+          server: registryLoginServer
+          identity: webIdentityId
+        }
+      ]
+    }
+    template: {
+      containers: [
+        {
+          name: 'web'
+          image: webImage
+          resources: {
+            cpu: json('0.25')
+            memory: '0.5Gi'
+          }
+          probes: [
+            {
+              type: 'Liveness'
+              httpGet: {
+                path: '/healthz'
+                port: 8080
+              }
+              periodSeconds: 30
+            }
+            {
+              type: 'Readiness'
+              httpGet: {
+                path: '/healthz'
+                port: 8080
+              }
+              periodSeconds: 10
+            }
+          ]
+        }
+      ]
+      scale: {
+        // One warm replica (billed at the idle rate), so the first load has no cold start.
+        minReplicas: 1
+        maxReplicas: 2
+      }
+    }
+  }
+}
+
 output environmentDomain string = environment.properties.defaultDomain
 output apiUrl string = deployApi ? 'https://${api!.properties.configuration.ingress.fqdn}' : ''
 output apiAppName string = apiAppName
 output migrateJobName string = migrateJobName
+output webAppName string = webAppName
+output webUrl string = deployWeb ? 'https://${web!.properties.configuration.ingress.fqdn}' : ''
