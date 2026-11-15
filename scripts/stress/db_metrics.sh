@@ -40,11 +40,11 @@ az monitor log-analytics query --workspace "$workspace_id" --timespan "$start/$e
   --analytics-query "
 ContainerAppConsoleLogs_CL
 | where ContainerAppName_s == '$api_app'
-| extend kind = case(
+| extend category = case(
     Log_s matches regex @'\" 5[0-9][0-9]', 'http_5xx',
     Log_s has 'QueuePool' or Log_s has 'TimeoutError', 'pool_timeout',
     Log_s has 'Traceback', 'traceback',
     '')
-| where kind != ''
-| summarize count() by minute = bin(TimeGenerated, 1m), kind
+| where category != ''
+| summarize count() by minute = bin(TimeGenerated, 1m), category
 | order by minute asc"

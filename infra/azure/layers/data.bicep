@@ -256,6 +256,8 @@ var postgresParameters = concat(
     // A stuck transaction can't hold a connection (and its locks) for long.
     { name: 'idle_in_transaction_session_timeout', value: '60000' }
     { name: 'statement_timeout', value: '30000' }
+    // Static: applies after a restart (az postgres flexible-server restart).
+    { name: 'max_connections', value: string(postgresSettings.maxConnections) }
   ],
   pgbouncer
     ? [
