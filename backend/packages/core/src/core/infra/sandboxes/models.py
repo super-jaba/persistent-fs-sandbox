@@ -1,19 +1,22 @@
 from dataclasses import dataclass
+from datetime import datetime
 
 
 @dataclass(frozen=True)
 class SandboxRef:
-    """A sandbox as seen by infra: its id, state and labels.
+    """A sandbox as seen by infra: its id, state, labels and age.
 
     Attributes:
         id: Sandbox ID within the sandbox group.
         state: Azure state, e.g. ``"Running"``, ``"Creating"``, ``"Failed"``.
         labels: Labels set at creation, used to find the sandbox again.
+        created_at: When Azure created it; None if Azure didn't say.
     """
 
     id: str
     state: str
     labels: dict[str, str]
+    created_at: datetime | None = None
 
 
 @dataclass(frozen=True)

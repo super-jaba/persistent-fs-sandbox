@@ -58,6 +58,10 @@ class Settings(BaseSettings):
         TURN_TIMEOUT_S: Wall-clock limit of a turn, in seconds. Keep it well below
             the sandbox group's ``defaultTimeoutSeconds`` (3600).
         TURN_MAX_TURNS: Most agent loop iterations in one turn.
+        SANDBOX_LIFETIME_S: How long a sandbox lives from its creation, in
+            seconds: the sandbox group's ``defaultTimeoutSeconds`` (3600). A
+            sandbox prewarmed while the user types is only used for a turn while
+            what is left of it fits ``TURN_TIMEOUT_S`` and a margin.
         LAUNCH_CONCURRENCY: Most turn launches one API process's recovery loop
             runs at once.
         TURN_RECOVERY: Run the recovery loop in this process: it launches turns,
@@ -96,6 +100,7 @@ class Settings(BaseSettings):
     INTERNAL_BASE_URL: HttpUrl | None = None
     TURN_TIMEOUT_S: int = Field(default=1800, gt=0)
     TURN_MAX_TURNS: int = Field(default=100, gt=0)
+    SANDBOX_LIFETIME_S: int = Field(default=3600, gt=0)
     LAUNCH_CONCURRENCY: int = Field(default=20, gt=0)
     TURN_RECOVERY: bool = True
     AZURE: AzureConfig

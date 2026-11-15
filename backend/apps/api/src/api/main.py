@@ -150,6 +150,7 @@ def _launch_config(settings: Settings) -> TurnLaunchConfig | None:
         api_base_url=str(settings.INTERNAL_BASE_URL).rstrip("/"),
         max_turns=settings.TURN_MAX_TURNS,
         timeout_s=settings.TURN_TIMEOUT_S,
+        sandbox_lifetime_s=settings.SANDBOX_LIFETIME_S,
     )
 
 

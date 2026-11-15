@@ -2,6 +2,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useCallback, useMemo, useRef, useState } from 'react'
 
 import { ApiError, errorMessage } from '../../../api/client'
+import { prewarmConversation } from '../../../api/conversations'
 import type { TurnEvent } from '../../../api/events'
 import { messagesQuery, turnQuery } from '../../../api/queries'
 import { queryKeys } from '../../../api/queryKeys'
@@ -15,6 +16,8 @@ import { useTurnStream } from './useTurnStream'
 // Tools that can change workspace files; their results refresh the file browser.
 const FILE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'Bash', 'NotebookEdit'])
 const FILE_REFRESH_MS = 1500
+// While the user types, tell the API a message is coming at most this often.
+const PREWARM_MS = 30_000
 // Sent by Continue after a failed turn.
 export const CONTINUE_PROMPT =
   'Continue where you left off. The previous turn was interrupted, so check the ' +
@@ -154,6 +157,18 @@ export function useConversation({ conversation, ensureConversation }: UseConvers
     return null
   }, [activeTurn, connection, items, lastTurn, live, useLive])
 
+  // When the last hint went out, so typing sends one at most every PREWARM_MS.
+  const lastPrewarm = useRef<{ conversationId: string; at: number } | null>(null)
+  /** The user is typing: get the agent ready. Fire and forget; failures don't matter. */
+  const prewarm = useCallback(() => {
+    if (!conversationId || activeTurn) return
+    const now = Date.now()
+    const last = lastPrewarm.current
+    if (last?.conversationId === conversationId && now - last.at < PREWARM_MS) return
+    lastPrewarm.current = { conversationId, at: now }
+    prewarmConversation(conversationId).catch(() => {})
+  }, [activeTurn, conversationId])
+
   /** Send a message; throws (after setting `sendError`) so the composer keeps the text. */
   const send = useCallback(
     async (prompt: string) => {
@@ -162,6 +177,8 @@ export function useConversation({ conversation, ensureConversation }: UseConvers
       try {
         target = await ensureConversation()
         const turn = await sendMessage(target.id, prompt)
+        // The next message gets its own hint as soon as the user types it.
+        lastPrewarm.current = null
         toolNames.current.clear()
         queryClient.setQueryData(queryKeys.conversation(target.id), {
           ...target,
@@ -216,6 +233,7 @@ export function useConversation({ conversation, ensureConversation }: UseConvers
     changedSince: (activeTurn ?? lastTurn?.turn)?.started_at ?? null,
     send,
     sendError,
+    prewarm,
   }
 }
 

@@ -13,6 +13,7 @@ from .actions import (
     ingest_entries,
     list_messages,
     load_entries,
+    request_prewarm,
     set_turn_launched,
     set_turn_running,
     start_turn,
@@ -40,7 +41,8 @@ from .live import (
     runner_responsive,
 )
 from .models import Message
-from .recovery import check_turn, launch_due_turn, run_recovery
+from .prewarm import DuePrewarm
+from .recovery import check_prewarm, check_turn, launch_due_turn, run_recovery
 from .schedule import DueTurn
 
 __all__ = [
@@ -48,6 +50,7 @@ __all__ = [
     "MAX_PROMPT_LENGTH",
     "MESSAGE_KINDS",
     "ConversationNotFoundError",
+    "DuePrewarm",
     "DueTurn",
     "InvalidPromptError",
     "InvalidSessionIdError",
@@ -64,6 +67,7 @@ __all__ = [
     "announce_turn_stopped",
     "announce_turn_stopping",
     "authorize_turn_events",
+    "check_prewarm",
     "check_turn",
     "check_turn_token",
     "complete_turn",
@@ -78,6 +82,7 @@ __all__ = [
     "list_messages",
     "load_entries",
     "release_turn_sandbox",
+    "request_prewarm",
     "run_recovery",
     "runner_responsive",
     "set_turn_launched",

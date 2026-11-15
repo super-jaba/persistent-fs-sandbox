@@ -281,6 +281,35 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/conversations/{conversation_id}/prewarm": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Get ready for a message
+         * @description Tell the agent a message is coming, so it starts working on it sooner.
+         *
+         *     Call it when the user starts typing a message. It is only a hint: sending the
+         *     message works the same without it, just starts a few seconds later. It is
+         *     safe to call repeatedly; every 30 seconds or so while the user types is
+         *     enough.
+         *     While a turn is in progress it does nothing, and the readiness lapses after
+         *     a few minutes without a message.
+         *
+         *     Requires an access token, sent as `Authorization: Bearer <access_token>`.
+         */
+        post: operations["prewarm_conversation_route_conversations__conversation_id__prewarm_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/conversations/{conversation_id}/messages": {
         parameters: {
             query?: never;
@@ -1357,6 +1386,55 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ErrorResponse"] | components["schemas"]["ValidationErrorResponse"];
+                };
+            };
+        };
+    };
+    prewarm_conversation_route_conversations__conversation_id__prewarm_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                conversation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The hint was taken; there is nothing to return. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The access token is missing, invalid or expired, or its account no longer exists. Sign in again to get a new token. */
+            401: {
+                headers: {
+                    /** @description Authentication scheme to retry the request with. */
+                    "WWW-Authenticate"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The conversation doesn't exist, belongs to another user, or its workspace has been deleted. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The conversation id is malformed. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationErrorResponse"];
                 };
             };
         };

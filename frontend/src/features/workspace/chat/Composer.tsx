@@ -15,9 +15,18 @@ interface ComposerProps {
   error?: string | null
   /** Shown above the box: the turn status bar. */
   status?: ReactNode
+  /** Called on every edit that leaves text in the box, while it is enabled. */
+  onTyping?: () => void
 }
 
-export function Composer({ onSend, disabled = false, placeholder, error, status }: ComposerProps) {
+export function Composer({
+  onSend,
+  disabled = false,
+  placeholder,
+  error,
+  status,
+  onTyping,
+}: ComposerProps) {
   const id = useId()
   const [prompt, setPrompt] = useState('')
   const [sending, setSending] = useState(false)
@@ -63,7 +72,10 @@ export function Composer({ onSend, disabled = false, placeholder, error, status 
           placeholder={placeholder}
           disabled={disabled}
           value={prompt}
-          onChange={(event) => setPrompt(event.target.value)}
+          onChange={(event) => {
+            setPrompt(event.target.value)
+            if (!disabled && event.target.value.trim() !== '') onTyping?.()
+          }}
           onKeyDown={onKeyDown}
         />
         <div className={styles.composerBar}>

@@ -31,6 +31,7 @@ from core.infra.database.tables import (
     User,
     Workspace,
 )
+from core.infra.errors import SandboxStartError
 from core.infra.sandboxes.models import ExecResult, SandboxRef
 from core.streams.launches import LAUNCH_KEY
 
@@ -94,13 +95,14 @@ def redis_url() -> str:
 
 
 class FakeSandboxes:
-    """Stands in for ``AzureSandboxes`` in the recovery loop's calls.
+    """Stands in for ``AzureSandboxes`` in the recovery loop's and launch's calls.
 
     Attributes:
         sandboxes: The sandboxes that exist, by id.
         alive: Ids of sandboxes whose runner process is alive.
         failing: Every call raises, like Azure being unreachable.
         deletes: Ids of every sandbox a delete was started for, in order.
+        creates: Ids of every sandbox created, in order.
         execs: How many commands were run.
     """
 
@@ -109,13 +111,28 @@ class FakeSandboxes:
         self.alive: set[str] = set()
         self.failing = False
         self.deletes: list[str] = []
+        self.creates: list[str] = []
         self.execs = 0
 
-    def add(self, turn_id: uuid.UUID, *, alive: bool = True) -> str:
-        """Add a Running sandbox for a turn, and return its id."""
+    def add(
+        self,
+        turn_id: uuid.UUID | None = None,
+        *,
+        alive: bool = True,
+        state: str = "Running",
+        labels: Mapping[str, str] | None = None,
+        created_at: datetime | None = None,
+    ) -> str:
+        """Add a sandbox, by default a Running one for a turn, and return its id."""
         sandbox_id = f"sbx-{uuid.uuid4().hex[:8]}"
+        all_labels = dict(labels or {})
+        if turn_id is not None:
+            all_labels["turn"] = turn_id.hex
         self.sandboxes[sandbox_id] = SandboxRef(
-            id=sandbox_id, state="Running", labels={"turn": turn_id.hex}
+            id=sandbox_id,
+            state=state,
+            labels=all_labels,
+            created_at=created_at or datetime.now(UTC),
         )
         if alive:
             self.alive.add(sandbox_id)
@@ -138,8 +155,47 @@ class FakeSandboxes:
     async def exec(self, sandbox_id: str, command: str) -> ExecResult:
         self._maybe_fail()
         self.execs += 1
-        alive = sandbox_id in self.alive and "kill -0" in command
+        if "kill -0" not in command:
+            # Starting the runner.
+            self.alive.add(sandbox_id)
+            return ExecResult(exit_code=0, stdout="4242", stderr="")
+        alive = sandbox_id in self.alive
         return ExecResult(exit_code=0 if alive else 1, stdout="", stderr="")
+
+    async def create_sandbox(
+        self, *, volume_name: str, labels: Mapping[str, str], **_: Any
+    ) -> SandboxRef:
+        self._maybe_fail()
+        sandbox_id = self.add(labels=labels, alive=False)
+        self.creates.append(sandbox_id)
+        return self.sandboxes[sandbox_id]
+
+    async def begin_create_sandbox(
+        self, *, volume_name: str, labels: Mapping[str, str], **_: Any
+    ) -> None:
+        self._maybe_fail()
+        sandbox_id = self.add(labels=labels, alive=False, state="Creating")
+        self.creates.append(sandbox_id)
+
+    async def ensure_running(self, sandbox_id: str) -> SandboxRef:
+        self._maybe_fail()
+        ref = self.sandboxes[sandbox_id]
+        if ref.state.lower() in ("failed", "deleting"):
+            raise SandboxStartError(f"Sandbox {sandbox_id} is {ref.state}")
+        ref = SandboxRef(
+            id=ref.id, state="Running", labels=ref.labels, created_at=ref.created_at
+        )
+        self.sandboxes[sandbox_id] = ref
+        return ref
+
+    async def write_file(self, sandbox_id: str, path: str, data: Any, **_: Any) -> None:
+        self._maybe_fail()
+
+    async def delete_sandbox(self, sandbox_id: str) -> None:
+        self._maybe_fail()
+        self.deletes.append(sandbox_id)
+        self.sandboxes.pop(sandbox_id, None)
+        self.alive.discard(sandbox_id)
 
     async def begin_delete_sandbox(self, sandbox_id: str) -> None:
         self._maybe_fail()
@@ -147,7 +203,10 @@ class FakeSandboxes:
         ref = self.sandboxes.get(sandbox_id)
         if ref is not None:
             self.sandboxes[sandbox_id] = SandboxRef(
-                id=ref.id, state="Deleting", labels=ref.labels
+                id=ref.id,
+                state="Deleting",
+                labels=ref.labels,
+                created_at=ref.created_at,
             )
             self.alive.discard(sandbox_id)
 
@@ -179,26 +238,8 @@ class World:
         """Azure clients for the code under test."""
         return cast(AzureInfra, _Infra(self.sandboxes))
 
-    async def make_turn(
-        self,
-        status: TurnStatus = TurnStatus.RUNNING,
-        *,
-        check_in_s: float | None = -1,
-        deadline_in_s: float | None = 600,
-        **values: Any,
-    ) -> Turn:
-        """Create a turn in a conversation of its own.
-
-        Args:
-            status: The turn's status.
-            check_in_s: When it is due, from now; None leaves ``check_at`` unset.
-            deadline_in_s: When its deadline is, from now; None leaves it unset.
-            **values: Other column values.
-
-        Returns:
-            The turn.
-        """
-        now = datetime.now(UTC)
+    async def make_conversation(self) -> Conversation:
+        """Create a conversation, with its own user and workspace."""
         async with self.db.session() as session:
             user = User(username=f"u{uuid.uuid4().hex[:12]}", password_hash="x")
             session.add(user)
@@ -208,9 +249,38 @@ class World:
             await session.flush()
             conversation = Conversation(owner_id=user.id, workspace_id=workspace.id)
             session.add(conversation)
-            await session.flush()
+            await session.commit()
+            await session.refresh(conversation)
+            session.expunge(conversation)
+        return conversation
+
+    async def make_turn(
+        self,
+        status: TurnStatus = TurnStatus.RUNNING,
+        *,
+        check_in_s: float | None = -1,
+        deadline_in_s: float | None = 600,
+        conversation_id: uuid.UUID | None = None,
+        **values: Any,
+    ) -> Turn:
+        """Create a turn, in a conversation of its own unless one is given.
+
+        Args:
+            status: The turn's status.
+            check_in_s: When it is due, from now; None leaves ``check_at`` unset.
+            deadline_in_s: When its deadline is, from now; None leaves it unset.
+            conversation_id: Conversation to create it in.
+            **values: Other column values.
+
+        Returns:
+            The turn.
+        """
+        now = datetime.now(UTC)
+        if conversation_id is None:
+            conversation_id = (await self.make_conversation()).id
+        async with self.db.session() as session:
             turn = Turn(
-                conversation_id=conversation.id,
+                conversation_id=conversation_id,
                 prompt="Hello",
                 status=status,
                 check_at=None if check_in_s is None else now + _s(check_in_s),
