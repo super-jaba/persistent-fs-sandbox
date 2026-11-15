@@ -246,10 +246,11 @@ resource postgresAllowAzure 'Microsoft.DBforPostgreSQL/flexibleServers/firewallR
 }
 
 // Built-in PgBouncer (port 6432) needs General Purpose or Memory Optimized.
-var pgbouncer = postgresSettings.tier != 'Burstable'
+var pgbouncer = postgresSettings.pgbouncer && postgresSettings.tier != 'Burstable'
 
-// Server parameters. The guards are server-wide because PgBouncer rejects
-// per-connection startup options; nothing in the app needs longer.
+// Server parameters. The guards are server-wide, so they also hold behind
+// PgBouncer, which rejects per-connection startup options. Nothing in the app
+// needs longer; migrations lift statement_timeout for their own transaction.
 var postgresParameters = concat(
   [
     // A stuck transaction can't hold a connection (and its locks) for long.

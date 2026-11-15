@@ -50,16 +50,17 @@ param redisSettings = {
 param redisDataPrincipalIds = []
 
 // General Purpose, 2 vCores / 8 GiB (about $140/month with 32 GB): no CPU credits
-// to run out under load, and built-in PgBouncer (Burstable has none), so API
-// replicas share a pool of server connections. B1ms (1 vCore, 50 connections)
-// is too tight for 3 API replicas. Going back to Burstable: turn pgbouncer.enabled
-// off by hand first (Azure refuses the tier change while it is on), then deploy.
-// Same major version as infra/local.
+// to run out under load, and about 859 connections. B1ms (1 vCore, 50 connections)
+// is too tight for 3 API replicas with 30 connections each (90 here, directly).
+// PgBouncer is off: at 3 replicas there is nothing to share, and transaction
+// pooling costs a prepare round trip per query. Turn it on (GP or higher) when
+// replicas × 30 nears the server's limit. Same major version as infra/local.
 param postgresSettings = {
   sku: 'Standard_D2ds_v5'
   tier: 'GeneralPurpose'
   version: '18'
   storageSizeGB: 32
+  pgbouncer: false
 }
 
 // API env vars read from Key Vault; `make api-secrets` creates missing secrets.

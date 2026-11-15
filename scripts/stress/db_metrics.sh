@@ -17,7 +17,7 @@ log_workspace=${LOG_WORKSPACE:-log-agents-h}
 server=$(az postgres flexible-server list --resource-group "$data_rg" --query "[0].id" -o tsv)
 echo "Server: ${server##*/}   window: $start .. $end"
 
-# Server, then PgBouncer (needs metrics.pgbouncer_diagnostics=on). One call each,
+# Server, then PgBouncer (only when it is on). One call each,
 # so a metric the tier lacks doesn't hide the others.
 for metric in cpu_percent memory_percent active_connections connections_failed \
   disk_iops_consumed_percentage write_iops \

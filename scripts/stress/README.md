@@ -5,10 +5,11 @@ the deployed API. Throwaway tooling, like `scripts/spikes/`.
 
 ## Before a run
 
-- Deploy this branch: `make infra-deploy` (Postgres moves to General Purpose and
-  turns on PgBouncer, with a few minutes of downtime), then `make api-image`,
-  `make api-migrate` and `make api-deploy`. Sign in and run one turn in the UI;
-  that proves Entra sign-in works through PgBouncer.
+- For a baseline, run it first against what is deployed now (B1ms), before
+  deploying this branch, so the upgrade can be compared with data.
+- Deploy this branch: `make infra-deploy` (Postgres moves to General Purpose, with
+  a few minutes of downtime), then `make api-image`, `make api-migrate` and
+  `make api-deploy`. Sign in and run one turn in the UI.
 - Check the eastus2 sandbox core quota covers 4 × users (200 cores for 50 users),
   and that the Anthropic key's rate limit can serve that many Haiku agents.
 
@@ -31,8 +32,8 @@ failed users and the UTC window. It writes `out/manifest-<run>.json` and
 scripts/stress/db_metrics.sh <start> <end>   # the window run.py printed
 ```
 
-This prints Postgres CPU, memory, connections, failed connections and IOPS, plus
-PgBouncer client and server connections, per minute. It also prints API 5xx
+This prints Postgres CPU, memory, connections, failed connections and IOPS per
+minute (plus PgBouncer connections, when it is on). It also prints API 5xx
 responses, pool timeouts and tracebacks from Log Analytics. Metrics show up one to
 two minutes late.
 
@@ -40,8 +41,7 @@ two minutes late.
 
 - every turn `completed`, each with `summary.xlsx`
 - no 5xx and no pool timeouts
-- `connections_failed` = 0
-- `client_connections_waiting` ≈ 0
+- `connections_failed` = 0, and `active_connections` well under the server's limit
 - DB CPU < 70%
 
 ## Clean up (every run)
