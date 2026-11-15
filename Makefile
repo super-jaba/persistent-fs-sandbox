@@ -160,6 +160,7 @@ INFRA_SOURCES    := $(shell find $(INFRA_DIR) -name '*.bicep' -o -name '*.bicepp
 APP_RG          ?= slot-h-rg2
 API_APP         ?= ca-agents-api-h-cus
 MIGRATE_JOB     ?= job-agents-migrate-h-cus
+WEB_APP         ?= ca-agents-web-h-cus
 # The image the API runs now (empty before the first api-deploy). Infra deploys
 # pass it on, so they never roll the app back. Recursive: only queried when used.
 API_IMAGE       ?= $(shell az containerapp show --name $(API_APP) --resource-group $(APP_RG) \
@@ -168,7 +169,11 @@ API_IMAGE       ?= $(shell az containerapp show --name $(API_APP) --resource-gro
 SANDBOX_DISK_IMAGE_ID ?= $(shell az containerapp show --name $(API_APP) --resource-group $(APP_RG) \
                      --query "properties.template.containers[0].env[?name=='API_AZURE__SANDBOX_DISK_IMAGE_ID'].value | [0]" \
                      -o tsv 2>/dev/null)
-INFRA_IMAGES     = --parameters apiImage='$(API_IMAGE)' sandboxDiskImageId='$(SANDBOX_DISK_IMAGE_ID)'
+# The image the web app runs now (empty before the first web-deploy); same reason.
+WEB_IMAGE       ?= $(shell az containerapp show --name $(WEB_APP) --resource-group $(APP_RG) \
+                     --query "properties.template.containers[0].image" -o tsv 2>/dev/null)
+INFRA_IMAGES     = --parameters apiImage='$(API_IMAGE)' sandboxDiskImageId='$(SANDBOX_DISK_IMAGE_ID)' \
+                   webImage='$(WEB_IMAGE)'
 
 .PHONY: infra-format infra-format-check infra-lint infra-whatif infra-deploy infra-outputs
 
@@ -254,6 +259,29 @@ api-url:
 
 api-logs:
 	az containerapp logs show --name $(API_APP) --resource-group $(APP_RG) --follow
+
+# --- Web deployment (see "Deploying the web app" in infra/azure/README.md) ----
+# Order for a release: web-image -> web-deploy. The image is built for the
+# deployed API (VITE_API_URL is baked in), so rebuild it if the API URL changes.
+WEB_TAG         ?= $(shell git rev-parse --short HEAD)
+WEB_NEW_IMAGE    = $(call INFRA_OUTPUT,registryLoginServer)/web:$(WEB_TAG)
+
+.PHONY: web-image web-deploy web-url web-logs
+
+web-image:  # ACR Tasks build of <registry>/web:<git sha> from a clean frontend/ tree
+	@test -z "$$(git status --porcelain -- $(WEB_DIR))" || { echo "$(WEB_DIR)/ has uncommitted changes; commit first so the tag matches the code."; exit 1; }
+	@api=$(call INFRA_OUTPUT,apiUrl); test -n "$$api" || { echo "No API deployed yet (apiUrl is empty); run make api-deploy first."; exit 1; }; \
+	az acr build --registry $(call INFRA_OUTPUT,registryName) --image web:$(WEB_TAG) \
+		--build-arg VITE_API_URL=$$api --file $(WEB_DIR)/Dockerfile $(WEB_DIR)
+
+web-deploy:  # roll the web app to <registry>/web:<WEB_TAG>
+	$(MAKE) infra-deploy WEB_IMAGE=$(WEB_NEW_IMAGE)
+
+web-url:
+	@echo $(call INFRA_OUTPUT,webUrl)
+
+web-logs:
+	az containerapp logs show --name $(WEB_APP) --resource-group $(APP_RG) --follow
 
 # --- Sandbox image (see "Sandbox image" in infra/azure/README.md) ------------
 # Order for a release: sandbox-image-push -> sandbox-disk-image -> api-deploy with

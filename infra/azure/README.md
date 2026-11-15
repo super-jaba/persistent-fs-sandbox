@@ -13,14 +13,16 @@ Bicep for the agent platform on the Structured take-home subscription.
 |---|---|---|---|
 | shared | `slot-h-rg1` | User-assigned identity `id-agents-sandbox-h` (sandbox volume mounts) | eastus |
 | shared | `slot-h-rg1` | User-assigned identity `id-agents-api-h` (the API and its migration job) | eastus |
-| shared | `slot-h-rg1` | Container registry `cragentsh<suffix>` (Basic, admin user off): AcrPull for the API and sandbox identities | eastus |
+| shared | `slot-h-rg1` | User-assigned identity `id-agents-web-h` (the web app's image pull; AcrPull only) | eastus |
+| shared | `slot-h-rg1` | Container registry `cragentsh<suffix>` (Basic, admin user off): AcrPull for the API, web and sandbox identities | eastus |
 | shared | `slot-h-rg1` | Key Vault `kv-agents-h-<suffix>` (RBAC, purge protection off) for API secrets: Secrets User for the API identity, Secrets Officer for `developerPrincipalIds`. Secrets are created by `make api-secrets`, never by Bicep | eastus |
-| data | `slot-h-rg4` | Storage account `stagentswsh<suffix>` for workspace files: soft delete and versioning, CORS for signed links, Storage Blob Data Contributor for the sandbox identity and `developerPrincipalIds`; shared-key access off (use `--auth-mode login` with `az storage`) | eastus2 |
+| data | `slot-h-rg4` | Storage account `stagentswsh<suffix>` for workspace files: soft delete and versioning, CORS for signed links (`corsOrigins`), Storage Blob Data Contributor for the sandbox identity and `developerPrincipalIds`; shared-key access off (use `--auth-mode login` with `az storage`) | eastus2 |
 | data | `slot-h-rg4` | Azure Managed Redis `redis-agents-h-cus-<suffix>` (`Balanced_B0`, HA off) for live turn events: TLS on port 10000, `EnterpriseCluster`, no persistence, access keys off. Entra ID only: `developerPrincipalIds` and `redisDataPrincipalIds` get the `default` access policy | centralus |
 | data | `slot-h-rg4` | Postgres flexible server `psql-agents-h-<suffix>` (General Purpose D2ds_v5, PostgreSQL 18, 32 GB, database `app`). The API and the migration job connect directly on 5432; built-in PgBouncer is off (`postgresSettings.pgbouncer`). Server-wide `statement_timeout` 30 s, `idle_in_transaction_session_timeout` 60 s and `max_connections` 859 (`postgresSettings.maxConnections`; static, so it needs a server restart). Entra ID only, no password: the API identity is the Entra admin. Firewall allows Azure services (0.0.0.0) only | centralus |
 | compute | `slot-h-rg3` | ACA sandbox group `sbg-agents-h`, with the sandbox identity attached; SandboxGroup Data Owner for the API identity | eastus2 |
 | app | `slot-h-rg2` | Log Analytics `log-agents-h` | eastus |
 | app | `slot-h-rg2` | Container Apps environment `cae-agents-h-cus`, API app `ca-agents-api-h-cus` (public ingress, 1-3 replicas, never scaled to zero) and manual job `job-agents-migrate-h-cus` (`alembic upgrade head`). The app and job exist only once an image is deployed | centralus |
+| app | `slot-h-rg2` | Web app `ca-agents-web-h-cus`: nginx serving the frontend build (public ingress, 0.25 vCPU / 0.5 GiB, 1-2 replicas). Exists only once a web image is deployed | centralus |
 
 The API identity also gets Storage Blob Data Contributor on the workspace
 account and the Redis `default` access policy.
@@ -52,6 +54,7 @@ make infra-whatif   # show what would change
 make infra-deploy   # what-if, confirm, deploy
 make infra-outputs  # print the API_AZURE__* and API_REDIS_URL lines for backend/apps/api/.env
 make api-url        # the deployed API's URL (see Deploying the API)
+make web-url        # the deployed frontend's URL (see Deploying the web app)
 ```
 
 Check the sandbox group after deploying:
@@ -190,6 +193,44 @@ during the gap. `make api-logs` follows the app's console logs.
 - Right after the first deploy, the AcrPull grant can take minutes to apply. If
   the first revision fails to pull, run `make api-deploy` again.
 
+## Deploying the web app
+
+The frontend (`frontend/`) ships as an image (`frontend/Dockerfile`): the Vite
+build, served by unprivileged nginx on port 8080 (`frontend/nginx.conf`). It runs as
+`ca-agents-web-h-cus` in the same environment as the API. Tags are the git commit
+(`web:<sha>`), so `make web-image` refuses a dirty `frontend/` tree.
+
+**First deploy** (the API must be deployed already):
+
+```bash
+make infra-deploy   # creates id-agents-web-h and its AcrPull; adds the web origin to CORS
+make web-image      # ACR Tasks build of web:<sha>, for the deployed API's URL
+make web-deploy     # creates the web app on that image
+make web-url        # https://ca-agents-web-h-cus.<env domain>
+```
+
+**Every release after that:** `make web-image`, then `make web-deploy`. `make web-logs`
+follows nginx's logs. `make infra-deploy` and `make api-deploy` pass the image the web
+app runs now (`WEB_IMAGE`), so they never roll it back.
+
+**How the pieces connect:**
+
+- The browser calls the API directly (no proxy). `VITE_API_URL` is baked into the
+  bundle at build time from the `apiUrl` output, so if the API URL changes (a
+  region move), rebuild and redeploy the web image.
+- `corsOrigins` in `main.bicepparam` lists the web app's origin as a literal
+  (`https://<webApp>.<environment default domain>`). It feeds both
+  `API_CORS_ORIGINS` and the workspace storage CORS rules (signed-link uploads and
+  downloads). It is written out because computing it would make the data layer
+  depend on the app layer. Update it if the environment or the web app gets a new name.
+- nginx serves `index.html` (`no-cache`) for any path that isn't a file, so client
+  routes like `/w/<id>` survive a reload; `/assets/*` has hashed names and is
+  cached for a year. `/healthz` answers the probes.
+- The web app has its own identity with AcrPull only: it doesn't need Blob, Redis,
+  Postgres or the sandboxes, so the API identity's rights are not shared with it.
+- Right after the first deploy, the AcrPull grant can take minutes to apply. If
+  the first revision fails to pull, run `make web-deploy` again.
+
 ## Moving the API region (one-time cut-over)
 
 Location can't change in place, so the API, its job, its environment and Redis
@@ -219,7 +260,8 @@ are Incremental: the old resources stay until deleted by hand.
      --revision $(az containerapp show --name ca-agents-api-h -g slot-h-rg2 --query properties.latestRevisionName -o tsv)
    ```
 4. `make api-migrate` (a no-op when the schema is current), `make api-url`, then
-   check `/health` and run a full turn. Set `VITE_API_URL` to the new URL and
+   check `/health` and run a full turn. Set `VITE_API_URL` to the new URL (and
+   rebuild the web image: `make web-image web-deploy`) and
    take `API_REDIS_URL` for local `.env` files from `make infra-outputs`.
    To roll back, `az containerapp revision activate` the old revision.
 5. Once the new app has run cleanly, delete the old app, job, environment

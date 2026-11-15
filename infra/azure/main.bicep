@@ -38,6 +38,9 @@ param postgresSettings postgresServerSettings
 @description('API image to run, e.g. "<registry>.azurecr.io/api:<sha>". Empty: no app or migration job yet. Passed by make (the running image by default); never set in main.bicepparam.')
 param apiImage string = ''
 
+@description('Web image to run, e.g. "<registry>.azurecr.io/web:<sha>". Empty: no web app yet. Passed by make (the running image by default); never set in main.bicepparam.')
+param webImage string = ''
+
 @description('Sandbox disk image id the API creates turn sandboxes from (make sandbox-disk-image prints it). Empty: the public ubuntu image. Passed by make (the running value by default); never set in main.bicepparam.')
 param sandboxDiskImageId string = ''
 
@@ -50,7 +53,7 @@ param storageLocation string
 @description('Region for Redis. Same region as the API, its only client (centralus).')
 param redisLocation string
 
-@description('Origins allowed to upload and download workspace files straight from Blob, e.g. ["http://localhost:3000"].')
+@description('Browser origins of the frontend: allowed by the API (CORS) and by workspace storage for signed-link uploads and downloads, e.g. ["http://localhost:3000"].')
 param corsOrigins string[]
 
 @description('Object IDs of developers who run the API locally; granted Storage Blob Data Contributor. Not secrets.')
@@ -84,6 +87,7 @@ module shared 'layers/shared.bicep' = {
   params: {
     identityName: n.sandboxIdentity
     apiIdentityName: n.apiIdentity
+    webIdentityName: n.webIdentity
     registryName: n.registry
     keyVaultName: n.keyVault
     developerPrincipalIds: developerPrincipalIds
@@ -142,10 +146,13 @@ module app 'layers/app.bicep' = {
     environmentName: n.appEnvironment
     apiAppName: n.apiApp
     migrateJobName: n.migrateJob
+    webAppName: n.webApp
     apiImage: apiImage
+    webImage: webImage
     apiIdentityId: shared.outputs.apiIdentityId
     apiIdentityName: shared.outputs.apiIdentityName
     apiIdentityClientId: shared.outputs.apiIdentityClientId
+    webIdentityId: shared.outputs.webIdentityId
     registryLoginServer: shared.outputs.registryLoginServer
     keyVaultUri: shared.outputs.keyVaultUri
     keyVaultSecrets: apiKeyVaultSecrets
@@ -184,3 +191,5 @@ output appResourceGroup string = n.resourceGroups.app
 output apiAppName string = app.outputs.apiAppName
 output migrateJobName string = app.outputs.migrateJobName
 output apiUrl string = app.outputs.apiUrl
+output webAppName string = app.outputs.webAppName
+output webUrl string = app.outputs.webUrl

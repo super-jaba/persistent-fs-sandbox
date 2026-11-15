@@ -11,6 +11,9 @@ param identityName string
 @description('Name of the identity the API and its migration job run as (from common/naming.bicep).')
 param apiIdentityName string
 
+@description('Name of the identity the web app pulls its image with (from common/naming.bicep).')
+param webIdentityName string
+
 @description('Container registry name (from common/naming.bicep).')
 param registryName string
 
@@ -36,6 +39,12 @@ resource sandboxIdentity 'Microsoft.ManagedIdentity/userAssignedIdentities@2024-
 
 resource apiIdentity 'Microsoft.ManagedIdentity/userAssignedIdentities@2024-11-30' = {
   name: apiIdentityName
+  location: location
+  tags: layerTags
+}
+
+resource webIdentity 'Microsoft.ManagedIdentity/userAssignedIdentities@2024-11-30' = {
+  name: webIdentityName
   location: location
   tags: layerTags
 }
@@ -72,6 +81,17 @@ resource sandboxAcrPull 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
   properties: {
     roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', roleIds.acrPull)
     principalId: sandboxIdentity.properties.principalId
+    principalType: 'ServicePrincipal'
+  }
+}
+
+// The web app only serves static files: this is its one grant.
+resource webAcrPull 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+  name: guid(registry.id, webIdentity.id, roleIds.acrPull)
+  scope: registry
+  properties: {
+    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', roleIds.acrPull)
+    principalId: webIdentity.properties.principalId
     principalType: 'ServicePrincipal'
   }
 }
@@ -125,6 +145,7 @@ output apiIdentityId string = apiIdentity.id
 output apiIdentityName string = apiIdentity.name
 output apiIdentityPrincipalId string = apiIdentity.properties.principalId
 output apiIdentityClientId string = apiIdentity.properties.clientId
+output webIdentityId string = webIdentity.id
 output registryName string = registry.name
 output registryLoginServer string = registry.properties.loginServer
 output keyVaultName string = keyVault.name

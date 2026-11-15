@@ -20,6 +20,13 @@ allow `http://localhost:3000`. For a build served from another origin, set
 `VITE_API_URL` (see `.env.example`) and add the origin to `API_CORS_ORIGINS` and
 `corsOrigins`.
 
+## Deployed
+
+`make web-image` and `make web-deploy` build this app (`Dockerfile`, served by
+nginx with `nginx.conf`) for the deployed API and run it on Azure Container Apps;
+`make web-url` prints its URL. See "Deploying the web app" in
+[`infra/azure/README.md`](../infra/azure/README.md).
+
 ## Checks
 
 ```sh

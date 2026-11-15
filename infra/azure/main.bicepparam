@@ -19,8 +19,15 @@ param appLocation = 'centralus'
 param redisLocation = 'centralus'
 param logAnalyticsLocation = 'eastus'
 
-// Browsers upload and download workspace files straight to Blob.
-param corsOrigins = ['http://localhost:3000']
+// Frontend origins: the API allows them (CORS), and so does workspace storage,
+// because browsers upload and download files straight to Blob. The web app's
+// origin is its FQDN: <webApp name>.<environment default domain>. It is written
+// out because the data layer can't depend on the app layer; change it if the
+// environment or the web app is ever renamed.
+param corsOrigins = [
+  'http://localhost:3000'
+  'https://ca-agents-web-h-cus.calmcoast-e7024f99.centralus.azurecontainerapps.io'
+]
 
 // Developers running the API locally (user object IDs, not secrets).
 param developerPrincipalIds = [
