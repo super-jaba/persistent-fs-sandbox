@@ -481,7 +481,7 @@ def test_large_entries_are_uploaded_with_no_connection_held(run):
 
         assert await save() == 2
         assert await save() == 0  # a resend stores nothing twice
-        assert held == [0, 0]
+        assert held == [0]  # nor uploads it again
         async with world.db.session() as session:
             rows = (
                 await session.scalars(

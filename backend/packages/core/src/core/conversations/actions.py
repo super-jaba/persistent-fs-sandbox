@@ -768,15 +768,26 @@ async def _put_payloads(
 ) -> None:
     # Before the row lock, and with the read transaction ended, so no connection
     # is held during the uploads. The token is checked first: only the turn's
-    # runner may write its conversation's paths. The paths are deterministic, so a
-    # retried batch overwrites them and a blob left by a failed commit is harmless.
+    # runner may write its conversation's paths. Entries already saved aren't
+    # uploaded again (a resend); the check under the lock still decides what is
+    # stored. The paths are deterministic, so an entry uploaded twice by
+    # concurrent batches, or left by a failed commit, is harmless.
     turn = await session.get(Turn, turn_id)
     if turn is None or not token_matches(token, turn.token_hash):
         raise InvalidTurnTokenError(f"Not allowed to write to turn {turn_id}.")
     conversation_id = turn.conversation_id
+    saved = set(
+        await session.scalars(
+            select(SessionEntry.entry_key).where(
+                SessionEntry.conversation_id == conversation_id,
+                SessionEntry.entry_key.in_(blobs),
+            )
+        )
+    )
     await session.commit()
     for key, data in blobs.items():
-        await payloads.put(payload_path(conversation_id, key), data)
+        if key not in saved:
+            await payloads.put(payload_path(conversation_id, key), data)
 
 
 async def _lock_turn(session: AsyncSession, *, turn_id: uuid.UUID) -> Turn:
