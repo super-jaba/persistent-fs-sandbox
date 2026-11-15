@@ -80,28 +80,21 @@ web-types:
 	cd $(WEB_DIR) && npx -y openapi-typescript@7 "$$src" -o src/api/schema.d.ts
 
 # --- Sandbox runner (backend/apps/sandbox) ---------------------------------
-# Runs one turn locally against the stub API (scripts/spikes/stub_internal_api.py).
+# Runs one turn locally from a turn.json, against the API it names.
 # With ANTHROPIC_API_KEY set, the CLI gets its own config dir next to the
 # workspace, as in the sandbox. Without it, the CLI uses your Claude login, and the
 # transcript picks up your account's context (e.g. your email address).
 SANDBOX_IMAGE ?= agents-sandbox:dev
-STUB_STATE    ?= /tmp/stub-conversation.json
-STUB_TURN     ?= /tmp/stub-turn.json
 
-.PHONY: sandbox-run sandbox-stub-api sandbox-image
+.PHONY: sandbox-run sandbox-image
 
-sandbox-run:  # make sandbox-run spec=/tmp/stub-turn.json workspace=/tmp/ws
+sandbox-run:  # make sandbox-run spec=/tmp/turn.json workspace=/tmp/ws
 	@test -n "$(spec)" -a -n "$(workspace)" || { echo 'Usage: make sandbox-run spec=<turn.json> workspace=<dir>'; exit 1; }
 	@test -n "$$ANTHROPIC_API_KEY" || echo "ANTHROPIC_API_KEY is not set: using your Claude login (account context leaks into the transcript)"
 	@mkdir -p $(workspace)
 	$(if $(ANTHROPIC_API_KEY),CLAUDE_CONFIG_DIR=$(abspath $(workspace)).claude-config) \
 		RUNNER_WORKSPACE_DIR=$(abspath $(workspace)) \
 		uv run --directory $(BACKEND_DIR) runner $(abspath $(spec))
-
-sandbox-stub-api:  # make sandbox-stub-api prompt="..." [args="--conflict"]
-	@test -n "$(prompt)" || { echo 'Usage: make sandbox-stub-api prompt="<message>" [args="..."]'; exit 1; }
-	uv run --directory $(BACKEND_DIR) python ../scripts/spikes/stub_internal_api.py \
-		--state $(STUB_STATE) --turn-json $(STUB_TURN) --prompt "$(prompt)" $(args)
 
 sandbox-image:  # make sandbox-image [platform=linux/amd64] (context: backend/)
 	docker build $(if $(platform),--platform $(platform)) \

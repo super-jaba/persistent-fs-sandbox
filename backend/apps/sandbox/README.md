@@ -100,14 +100,13 @@ The image sets the CLI environment (`ANTHROPIC_API_KEY=placeholder`, telemetry a
 
 ## Running locally
 
-Against the stub of the `/internal` routes, from the repo root:
+From the repo root, with a `turn.json` (`agent_protocol.TurnSpec`) whose `api_base_url` and `token` point at a running API:
 
 ```sh
-make sandbox-stub-api prompt="Build an XLSX from uploads/report.pdf"   # writes /tmp/stub-turn.json
-make sandbox-run spec=/tmp/stub-turn.json workspace=/tmp/ws            # another terminal
+make sandbox-run spec=/tmp/turn.json workspace=/tmp/ws
 ```
 
-Restart the stub with the same state (`STUB_STATE`) for the next turn: it then resumes the session. The stub's `--fail-entries-after N`, `--conflict` and `--empty-history` switches exercise the failure paths.
+Outside a sandbox, set `RUNNER_SANDBOX_AUTH` to the API's `API_SANDBOX_AUTH_SECRET`.
 
 Set `ANTHROPIC_API_KEY` for local runs: `sandbox-run` then gives the CLI its own config dir, as in the sandbox. Without a key, the CLI falls back to your Claude login, and your account's context (your email address, for one) ends up in the transcript.
 
