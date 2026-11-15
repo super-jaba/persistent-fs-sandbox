@@ -96,7 +96,9 @@ The runner first checks in (`POST /internal/turns/{id}/start`), before the agent
 does anything. That moves the turn from `starting` to `running` and opens its live
 stream; a turn stopped before then is already `failed`, so the check-in gets 409
 and the runner exits without starting the agent. Every other route needs a running
-turn. A turn that is no longer running gets 409, and the runner must stop. Entries of
+turn. A turn that is no longer running gets 409, and the runner must stop; saves of
+entries are the exception, taken while the turn is stopping too, so one under way
+when the user stops the turn is kept. Entries of
 a session other than the conversation's get 422; the runner reports the turn failed. The events
 route checks the token against the hash cached in Redis at launch (the database
 only on a cache miss), then appends the batch to the turn's stream; a resent batch
@@ -107,6 +109,10 @@ the Redis time of the beat (`turn:{id}:hb`); it never writes to Postgres either.
 
 `Dockerfile` (build context `backend/`) builds the image Azure runs, for both the
 API and the migration job (`alembic upgrade head`). In Azure the API signs in to
-Postgres with Entra tokens (`API_DATABASE_ENTRA_AUTH=true`) and reads
+Postgres with Entra tokens (`API_DATABASE_ENTRA_AUTH=true`). Each process keeps its
+own pool (`API_DATABASE_POOL_SIZE` 20 plus `API_DATABASE_MAX_OVERFLOW` 10; a request
+waits `API_DATABASE_POOL_TIMEOUT_S` 10 s for a connection). Behind PgBouncer in
+transaction mode (off for now; see `infra/azure/README.md`), set
+`API_DATABASE_PGBOUNCER=true`. It reads
 `API_JWT_SECRET` and `API_SANDBOX_AUTH_SECRET` from Key Vault. Build, migrate and deploy with the `make api-*`
 targets; see "Deploying the API" in `infra/azure/README.md`.

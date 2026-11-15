@@ -245,6 +245,46 @@ resource postgresAllowAzure 'Microsoft.DBforPostgreSQL/flexibleServers/firewallR
   dependsOn: [postgresEntraAdmin]
 }
 
+// Built-in PgBouncer (port 6432) needs General Purpose or Memory Optimized.
+var pgbouncer = postgresSettings.pgbouncer && postgresSettings.tier != 'Burstable'
+
+// Server parameters. The guards are server-wide, so they also hold behind
+// PgBouncer, which rejects per-connection startup options. Nothing in the app
+// needs longer; migrations lift statement_timeout for their own transaction.
+var postgresParameters = concat(
+  [
+    // A stuck transaction can't hold a connection (and its locks) for long.
+    { name: 'idle_in_transaction_session_timeout', value: '60000' }
+    { name: 'statement_timeout', value: '30000' }
+  ],
+  pgbouncer
+    ? [
+        { name: 'pgbouncer.enabled', value: 'true' }
+        // The app keeps nothing across transactions (no session SET, advisory
+        // locks or LISTEN), so transaction pooling is safe.
+        { name: 'pgbouncer.pool_mode', value: 'transaction' }
+        // Server connections per user and database; the server allows far more.
+        { name: 'pgbouncer.default_pool_size', value: '100' }
+        // PgBouncer client and server connection metrics in Azure Monitor.
+        { name: 'metrics.pgbouncer_diagnostics', value: 'on' }
+      ]
+    : []
+)
+
+// One at a time: parallel updates of a server's parameters conflict.
+@batchSize(1)
+resource postgresConfig 'Microsoft.DBforPostgreSQL/flexibleServers/configurations@2025-08-01' = [
+  for p in postgresParameters: {
+    parent: postgres
+    name: p.name
+    properties: {
+      value: p.value
+      source: 'user-override'
+    }
+    dependsOn: [postgresAllowAzure]
+  }
+]
+
 output workspaceStorageName string = account.name
 output workspaceStorageId string = account.id
 output workspaceBlobEndpoint string = account.properties.primaryEndpoints.blob
@@ -252,3 +292,5 @@ output redisHost string = redis.properties.hostName
 output redisPort int = redisDatabase.properties.port
 output postgresHost string = postgres.properties.fullyQualifiedDomainName
 output postgresDatabase string = postgresDatabase.name
+@description('Whether built-in PgBouncer is on; clients then connect on port 6432.')
+output postgresPgbouncer bool = pgbouncer

@@ -17,7 +17,7 @@ Bicep for the agent platform on the Structured take-home subscription.
 | shared | `slot-h-rg1` | Key Vault `kv-agents-h-<suffix>` (RBAC, purge protection off) for API secrets: Secrets User for the API identity, Secrets Officer for `developerPrincipalIds`. Secrets are created by `make api-secrets`, never by Bicep | eastus |
 | data | `slot-h-rg4` | Storage account `stagentswsh<suffix>` for workspace files: soft delete and versioning, CORS for signed links, Storage Blob Data Contributor for the sandbox identity and `developerPrincipalIds`; shared-key access off (use `--auth-mode login` with `az storage`) | eastus2 |
 | data | `slot-h-rg4` | Azure Managed Redis `redis-agents-h-cus-<suffix>` (`Balanced_B0`, HA off) for live turn events: TLS on port 10000, `EnterpriseCluster`, no persistence, access keys off. Entra ID only: `developerPrincipalIds` and `redisDataPrincipalIds` get the `default` access policy | centralus |
-| data | `slot-h-rg4` | Postgres flexible server `psql-agents-h-<suffix>` (B1ms, PostgreSQL 18, 32 GB, database `app`). Entra ID only, no password: the API identity is the Entra admin. Firewall allows Azure services (0.0.0.0) only | centralus |
+| data | `slot-h-rg4` | Postgres flexible server `psql-agents-h-<suffix>` (General Purpose D2ds_v5, PostgreSQL 18, 32 GB, database `app`). The API and the migration job connect directly on 5432; built-in PgBouncer is off (`postgresSettings.pgbouncer`). Server-wide `statement_timeout` 30 s and `idle_in_transaction_session_timeout` 60 s. Entra ID only, no password: the API identity is the Entra admin. Firewall allows Azure services (0.0.0.0) only | centralus |
 | compute | `slot-h-rg3` | ACA sandbox group `sbg-agents-h`, with the sandbox identity attached; SandboxGroup Data Owner for the API identity | eastus2 |
 | app | `slot-h-rg2` | Log Analytics `log-agents-h` | eastus |
 | app | `slot-h-rg2` | Container Apps environment `cae-agents-h-cus`, API app `ca-agents-api-h-cus` (public ingress, 1-3 replicas, never scaled to zero) and manual job `job-agents-migrate-h-cus` (`alembic upgrade head`). The app and job exist only once an image is deployed | centralus |
@@ -156,6 +156,13 @@ during the gap. `make api-logs` follows the app's console logs.
   sends a fresh token (`core.infra.database.use_entra_auth`). The identity is the
   server's Entra admin, so it also owns migrations. That gives it more rights than
   the app strictly needs, which is accepted for v1.
+- **Connections:** each API replica keeps up to 30 (`API_DATABASE_POOL_SIZE` 20
+  plus `API_DATABASE_MAX_OVERFLOW` 10), so 90 at 3 replicas, against about 859 on
+  D2ds_v5. When replicas outgrow that, set `postgresSettings.pgbouncer` (General
+  Purpose or higher): the server runs built-in PgBouncer in transaction mode, and
+  Bicep points the API at port 6432 with `API_DATABASE_PGBOUNCER=true`, which turns
+  off asyncpg's prepared statement caches. Migrations always connect directly,
+  and lift the server-wide `statement_timeout` for their own transaction.
 - The Postgres firewall allows any Azure-hosted source (0.0.0.0), because
   consumption Container Apps have no fixed outbound IP. Entra-only auth is the
   guard. There is no rule for laptops; add one by hand (by exact IP) to use psql.

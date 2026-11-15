@@ -42,6 +42,9 @@ type postgresServerSettings = {
   @minValue(32)
   @description('Storage size in GiB. Can grow later, never shrink.')
   storageSizeGB: int
+
+  @description('Run built-in PgBouncer (port 6432) and connect the API through it. Ignored on Burstable, which has none.')
+  pgbouncer: bool
 }
 
 @export()

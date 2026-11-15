@@ -33,6 +33,14 @@ class Settings(BaseSettings):
         DATABASE_ENTRA_AUTH: Sign in to the database with Microsoft Entra tokens
             instead of the URL's password (Azure Database for PostgreSQL). The URL's
             user is then the Entra principal's name, e.g. the managed identity's.
+        DATABASE_POOL_SIZE: Database connections this process keeps open.
+        DATABASE_MAX_OVERFLOW: Extra connections opened under load, beyond
+            ``DATABASE_POOL_SIZE``, and closed again when returned.
+        DATABASE_POOL_TIMEOUT_S: How long a request waits for a free connection
+            before failing, in seconds.
+        DATABASE_PGBOUNCER: The URL points at PgBouncer in transaction mode (Azure's
+            built-in one, port 6432): turns off asyncpg's prepared statement cache,
+            whose statements wouldn't survive a change of server connection.
         JWT_SECRET: Key that signs and verifies access tokens (HS256).
         JWT_TTL_MINUTES: How long an access token stays valid.
         SANDBOX_AUTH_SECRET: Value the ``/internal`` routes require in the
@@ -76,6 +84,10 @@ class Settings(BaseSettings):
     LOG_LEVEL: LogLevel | None = "INFO"
     DATABASE_URL: str
     DATABASE_ENTRA_AUTH: bool = False
+    DATABASE_POOL_SIZE: int = Field(default=20, gt=0)
+    DATABASE_MAX_OVERFLOW: int = Field(default=10, ge=0)
+    DATABASE_POOL_TIMEOUT_S: float = Field(default=10, gt=0)
+    DATABASE_PGBOUNCER: bool = False
     JWT_SECRET: SecretStr
     JWT_TTL_MINUTES: int = 60
     SANDBOX_AUTH_SECRET: SecretStr
