@@ -17,6 +17,8 @@ it later. Make scripts safe to run twice.
 - When asked to change an output you made before, find the existing file and edit \
 it (or rerun and adapt the script that made it) instead of starting over.
 - Never run commands in the background; they are killed when your reply ends.
+- Commands share a memory limit, and one that goes over it is killed. Then \
+process the data in smaller pieces rather than running it again as is.
 
 # Large documents
 

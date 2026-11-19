@@ -1,0 +1,57 @@
+#!/bin/sh
+# Usage: agent-cgroup COMMAND [ARG...]
+#
+# Run COMMAND (the runner) in the agent's cgroup, building the tree first. Run as
+# root by the launcher, once per sandbox; later calls reuse the tree.
+#
+#   <container>/system        every process already running (init, the exec agent)
+#   <container>/agent         memory.max: all but SYSTEM_RESERVE; owned by agent
+#   <container>/agent/main    the runner and the CLI
+#
+# The CLI (CLAUDE_CODE_TOOL_MEMORY_LIMIT, from RUNNER_TOOL_MEMORY_LIMIT_MB)
+# creates agent/claude-code-bash next to main and runs every Bash command in it,
+# so a command that goes over the limit is killed there and the CLI and the
+# runner carry on. agent/ and its cgroup.procs
+# belong to agent so the CLI can create that cgroup and move its shells into it;
+# the limits stay root's.
+#
+# Without a writable cgroup2 tree COMMAND still runs, uncapped.
+set -u
+
+SYSTEM_RESERVE=$((128 * 1024 * 1024))
+
+warn() { echo "agent-cgroup: $*; running uncapped" >&2; }
+
+setup() {
+    # PID 1 is in <container> before the first call and in <container>/system after.
+    base=/sys/fs/cgroup$(sed -n 's/^0:://p' /proc/1/cgroup)
+    base=${base%/system}
+    agent=$base/agent
+    [ -d "$agent/main" ] && return 0
+    [ -w "$base/cgroup.subtree_control" ] || { warn "$base is not writable"; return 1; }
+    mkdir -p "$base/system" || return 1
+    # A cgroup can't enable controllers for its children while it holds processes;
+    # the exec agent may start new ones meanwhile, so retry.
+    tries=0
+    until echo "+memory +pids" > "$base/cgroup.subtree_control" 2>/dev/null; do
+        tries=$((tries + 1))
+        [ "$tries" -le 20 ] || { warn "couldn't empty $base"; return 1; }
+        for pid in $(cat "$base/cgroup.procs"); do
+            echo "$pid" > "$base/system/cgroup.procs" 2>/dev/null
+        done
+    done
+    total=$(awk '/^MemTotal:/ { print $2 * 1024 }' /proc/meminfo)
+    limit=$(cat "$base/memory.max" 2>/dev/null || echo max)
+    [ "$limit" != max ] && [ "$limit" -lt "$total" ] && total=$limit
+    mkdir "$agent" &&
+        echo $((total - SYSTEM_RESERVE)) > "$agent/memory.max" &&
+        echo "+memory +pids" > "$agent/cgroup.subtree_control" &&
+        mkdir "$agent/main" &&
+        chown agent:agent "$agent" "$agent/cgroup.procs" ||
+        { warn "couldn't build $agent"; return 1; }
+}
+
+if setup; then
+    echo $$ > "$agent/main/cgroup.procs" || warn "couldn't join $agent/main"
+fi
+exec "$@"

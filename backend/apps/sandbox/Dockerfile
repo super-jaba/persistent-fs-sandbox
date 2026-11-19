@@ -45,6 +45,8 @@ RUN rm -rf /src
 RUN useradd --uid 1000 --create-home --shell /bin/bash agent \
     && mkdir -p /workspace /home/agent/turns \
     && chown agent:agent /workspace /home/agent/turns
+# Root-owned: the launcher runs it as root to cap the agent's commands.
+COPY --chmod=755 apps/sandbox/bin/agent-cgroup /usr/local/sbin/agent-cgroup
 
 ENV PATH=/opt/venv/bin:$PATH \
     HOME=/home/agent \
@@ -61,7 +63,8 @@ ENV PATH=/opt/venv/bin:$PATH \
     SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt \
     NODE_EXTRA_CA_CERTS=/etc/ssl/certs/ca-certificates.crt
 
-USER agent
+# Root, so the launcher's exec can set up cgroups; it starts the runner as agent.
+USER root
 WORKDIR /workspace
 # The launcher execs `runner /home/agent/turns/<turn_id>.json`; this only keeps a
 # local container alive.

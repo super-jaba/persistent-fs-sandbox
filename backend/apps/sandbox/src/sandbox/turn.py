@@ -111,7 +111,12 @@ async def run_turn(spec: TurnSpec, settings: Settings) -> ExitCode:
         state = TurnState()
         shipper = TranscriptShipper(api)
         store = LoadOnlyStore(api) if spec.session_id is not None else None
-        hooks = build_hooks(shipper, state, timeout_s=settings.HOOK_TIMEOUT_S)
+        hooks = build_hooks(
+            shipper,
+            state,
+            timeout_s=settings.HOOK_TIMEOUT_S,
+            max_image_pixels=settings.READ_IMAGE_MAX_MEGAPIXELS * 1_000_000,
+        )
         sdk = ClaudeSDKClient(_options(spec, settings, store, hooks))
         # From the check-in, before the agent starts (loading the history can
         # take a while), until the result is reported.
@@ -233,7 +238,7 @@ def _options(
         # No MCP servers: none configured, and none from a logged-in Claude
         # account (local runs), which would hand the agent its connectors.
         strict_mcp_config=True,
-        env=_CLI_ENV,
+        env=_cli_env(settings),
         hooks=hooks,
         # LiveEvents doesn't stream thinking, so the UI would sit silent through it,
         # often for several seconds before the first token.
@@ -247,6 +252,13 @@ def _options(
         session_store=cast(SessionStore | None, store),
         stderr=cli_logger.info,
     )
+
+
+def _cli_env(settings: Settings) -> dict[str, str]:
+    # The CLI creates the cgroup next to its own (agent-cgroup makes that
+    # possible); without a writable cgroup2 tree, commands run uncapped.
+    limit = settings.TOOL_MEMORY_LIMIT_MB * 1024 * 1024
+    return {**_CLI_ENV, "CLAUDE_CODE_TOOL_MEMORY_LIMIT": str(limit)}
 
 
 async def _run_agent(

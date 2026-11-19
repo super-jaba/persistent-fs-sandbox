@@ -98,6 +98,19 @@ The image sets the CLI environment (`ANTHROPIC_API_KEY=placeholder`, telemetry a
 
 `Task`/`Agent` (subagent transcripts aren't shipped), `WebSearch` (runs on Anthropic's side, bypassing egress) and `WebFetch` are disallowed. Background Bash is denied. Thinking is off: live events don't carry it, so the UI would show nothing while the model thinks. MCP servers are off, including a logged-in account's claude.ai connectors. Everything the agent's scripts use is in the image (pandas, openpyxl, python-docx, pdfplumber, pymupdf, poppler-utils); there is no pip at runtime. LibreOffice isn't installed, so DOCX can't be rendered to PDF or images.
 
+## Memory
+
+A command that runs out of memory fails alone: the agent sees it killed and carries on, and the CLI and the runner keep running.
+
+- **The cgroup tree.** The launcher's `exec` runs as root, and `agent-cgroup` (`bin/`) builds the tree before starting the runner as `agent`:
+  - every process already running moves to `<container>/system`;
+  - the runner and the CLI go in `<container>/agent/main`;
+  - `agent/` gets all the memory except 128 MiB.
+- **Bash commands.** The runner sets `CLAUDE_CODE_TOOL_MEMORY_LIMIT` from `RUNNER_TOOL_MEMORY_LIMIT_MB` (6 GiB by default). The CLI then creates `agent/claude-code-bash` with that limit and runs every Bash command in it, background and `setsid` children included. The commands share the limit.
+- **What the agent can't change.** `agent/` and its `cgroup.procs` belong to `agent`, so the CLI can create the tool cgroup and move shells into it. The limits stay root's, and nothing can move into `system/`.
+- **Images.** The Read tool decodes images inside the CLI, so a `PreToolUse` hook refuses images over `RUNNER_READ_IMAGE_MAX_MEGAPIXELS` (50 by default), going by their header.
+- **Without a writable cgroup2** (locally, for one), commands run uncapped.
+
 ## Running locally
 
 From the repo root, with a `turn.json` (`agent_protocol.TurnSpec`) whose `api_base_url` and `token` point at a running API:
