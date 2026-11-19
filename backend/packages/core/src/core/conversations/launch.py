@@ -38,6 +38,8 @@ AGENT_USER = "agent"
 AGENT_HOME = "/home/agent"
 TURNS_DIR = f"{AGENT_HOME}/turns"
 RUNNER = "/opt/venv/bin/runner"
+# Runs the runner in the cgroup that caps the agent's commands (see the script).
+AGENT_CGROUP = "/usr/local/sbin/agent-cgroup"
 # Sandbox states a launch never adopts (as in AzureSandboxes.find_sandbox).
 DEAD_STATES = frozenset({"failed", "deleting"})
 # How often a launch looks again while a prewarm's create is in flight.
@@ -170,8 +172,9 @@ async def launch_turn(
             timeout_s=config.timeout_s,
         )
         spec_path = f"{TURNS_DIR}/{turn_id}.json"
-        # Root owns the file, and exec runs as agent in our image, so the runner
-        # needs read access for others; AGENT_HOME (0700) keeps other users out.
+        # Root owns the file; the start command hands it to agent, but a sandbox
+        # whose exec isn't root can't, so others may read it. AGENT_HOME (0700)
+        # keeps other users out.
         await infra.sandboxes.write_file(
             ref.id, spec_path, spec.model_dump_json(), mode=0o644
         )
@@ -335,9 +338,11 @@ def _host(url: str) -> str:
 def _start_command(turn_id: uuid.UUID, spec_path: str) -> str:
     """Shell command that starts the runner detached and prints its pid.
 
-    ``exec`` may run as root: the runner must run as ``agent`` (Claude Code
-    refuses ``bypassPermissions`` as root), and the spec must be readable by it.
-    HOME is set explicitly, so nothing depends on how the exec shell sets it up.
+    ``exec`` runs as root in our image: the runner starts in the agent's cgroup
+    (``AGENT_CGROUP``), as ``agent`` (Claude Code refuses ``bypassPermissions``
+    as root), and the spec must be readable by it. An image whose exec isn't
+    root starts the runner as is, uncapped. HOME is set explicitly, so nothing
+    depends on how the exec shell sets it up.
     """
     spec = shlex.quote(spec_path)
     log = shlex.quote(f"{TURNS_DIR}/{turn_id}.log")
@@ -345,7 +350,7 @@ def _start_command(turn_id: uuid.UUID, spec_path: str) -> str:
     return (
         "set -e; as=; "
         f'if [ "$(id -u)" = 0 ]; then chown {AGENT_USER}:{AGENT_USER} {spec}; '
-        f'as="runuser -u {AGENT_USER} --"; fi; '
+        f'as="{AGENT_CGROUP} runuser -u {AGENT_USER} --"; fi; '
         f"cd {AGENT_HOME}; "
         f"$as env HOME={AGENT_HOME} setsid nohup {RUNNER} {spec} "
         f"> {log} 2>&1 < /dev/null & echo $! > {pid}; cat {pid}"
